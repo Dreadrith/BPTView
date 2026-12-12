@@ -105,16 +105,11 @@ HRESULT LoadPhoto(const std::wstring& path, Photo& photo) {
 
     ComPtr<IWICBitmapSource> source = frame;
     const UINT orientation = Orientation(frame.Get());
-    // EXIF 5 and 7 mirror the result of a clockwise or counterclockwise rotation.
-    static constexpr WICBitmapTransformOptions transforms[] = {
-        WICBitmapTransformRotate0, WICBitmapTransformFlipHorizontal,
-        WICBitmapTransformRotate180, WICBitmapTransformFlipVertical,
-        WICBitmapTransformRotate90, WICBitmapTransformRotate90,
-        WICBitmapTransformRotate270, WICBitmapTransformRotate270
-    };
-    if (orientation >= 2 && orientation <= 8)
-        RETURN_IF_FAILED(Transform(factory.Get(), source, transforms[orientation - 1]));
-    if (orientation == 5 || orientation == 7)
+    // Rotating a compressed JPEG makes WIC decode the same rows repeatedly.
+    // Keep scanline order and let the viewer apply the camera's quarter turns.
+    static constexpr int turns[] = {0, 0, 2, 2, 3, 1, 1, 3};
+    photo.turns = orientation >= 1 && orientation <= 8 ? turns[orientation - 1] : 0;
+    if (orientation == 2 || orientation == 4 || orientation == 5 || orientation == 7)
         RETURN_IF_FAILED(Transform(factory.Get(), source, WICBitmapTransformFlipHorizontal));
 
     ComPtr<IWICBitmapSource> converted;

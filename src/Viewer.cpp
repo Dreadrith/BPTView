@@ -18,7 +18,7 @@ bool Viewer::Dirty() const {
 
 void Viewer::UpdateTitle() {
     std::wstring title;
-    if (worker.joinable()) title = job.saving ? L"Saving…   " : L"Opening…   ";
+    if (worker.joinable()) title = pending->saving ? L"Saving…   " : L"Opening…   ";
     if (photo.pixels) {
         LONG w = edit.crop.right - edit.crop.left, h = edit.crop.bottom - edit.crop.top;
         if (edit.turns % 2) std::swap(w, h);
@@ -292,7 +292,8 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
     case fileReady: FinishFile(); return 0;
     case WM_CLOSE:
         if (worker.joinable()) {
-            if (!job.saving) DestroyWindow(window);
+            if (pending->saving) afterSave = L"";
+            else DestroyWindow(window);
         } else Open({});
         return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;

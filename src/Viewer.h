@@ -3,6 +3,7 @@
 #include "Imaging.h"
 #include "Viewport.h"
 #include <dwrite.h>
+#include <memory>
 #include <optional>
 #include <thread>
 #include <vector>
@@ -63,13 +64,14 @@ private:
 
     // One file operation at a time. The UI consumes the results only after join().
     std::thread worker;
-    struct {
+    struct FileJob {
         std::wstring path;
         bool saving = false;
         HRESULT result = S_OK;
         Photo photo;
         std::vector<std::wstring> files;
-    } job;
+    };
+    std::shared_ptr<FileJob> pending;
     std::optional<std::wstring> afterSave;
     std::wstring ChoosePath(bool save);
     void Save(bool replace);

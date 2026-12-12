@@ -117,23 +117,29 @@ void Viewer::Save(bool replace) {
 void Viewer::StartFile(std::wstring destination, bool save) {
     const bool scan = save || !Same(FolderOf(destination), FolderOf(path)) ||
                       std::find(files.begin(), files.end(), destination) == files.end();
-    job.path = std::move(destination);
-    job.saving = save;
-    worker = std::thread([this, scan] {
+    pending = std::make_shared<FileJob>();
+    pending->path = std::move(destination);
+    pending->saving = save;
+    if (save) pending->photo = photo;
+    // A slow read must be able to outlive the window without accessing the viewer.
+    worker = std::thread([request = pending, hwnd = window, edit = edit, scan] {
+        auto& job = *request;
         job.result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (SUCCEEDED(job.result)) {
-            job.result = job.saving ? SavePhoto(photo.pixels.Get(), edit.crop, edit.turns, job.path)
+            job.result = job.saving ? SavePhoto(job.photo.pixels.Get(), edit.crop, edit.turns, job.path)
                                     : LoadPhoto(job.path, job.photo);
-            if (SUCCEEDED(job.result) && scan) job.files = Neighbors(job.path);
+            if (SUCCEEDED(job.result) && scan && IsWindow(hwnd)) job.files = Neighbors(job.path);
             CoUninitialize();
         }
-        PostMessageW(window, fileReady, 0, 0);
+        PostMessageW(hwnd, fileReady, 0, 0);
     });
     Refresh();
 }
 
 void Viewer::FinishFile() {
     worker.join();
+    auto job = std::move(*pending);
+    pending.reset();
     auto next = std::exchange(afterSave, std::nullopt);
     if (FAILED(job.result)) {
         if (!job.saving && !Same(job.path, path)) {
@@ -150,7 +156,7 @@ void Viewer::FinishFile() {
             photo = std::move(job.photo);
             UINT w, h;
             photo.pixels->GetSize(&w, &h);
-            edit = {{0, 0, LONG(w), LONG(h)}, 0};
+            edit = {{0, 0, LONG(w), LONG(h)}, photo.turns};
             view.SetEdit(edit);
         } else {
             photo.multipleFrames = false;
@@ -166,5 +172,12 @@ void Viewer::FinishFile() {
 }
 
 Viewer::~Viewer() {
-    if (worker.joinable()) worker.join();
+    if (!worker.joinable()) return;
+    if (pending->saving) {
+        worker.join();
+    } else {
+        // Cancel blocked file I/O and let the process exit even if a codec is busy.
+        CancelSynchronousIo(worker.native_handle());
+        worker.detach();
+    }
 }

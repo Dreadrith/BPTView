@@ -7,6 +7,7 @@
 
 struct Photo {
     Microsoft::WRL::ComPtr<IWICBitmap> pixels;
+    int turns = 0;
     bool multipleFrames = false;
 };
 
