@@ -46,11 +46,11 @@ void Viewer::Paint() {
     target->BeginDraw();
     target->Clear(ColorF(0x14161A));
     if (photo.pixels) {
-        target->PushAxisAlignedClip(RectF(0, 0, width, height - bar), D2D1_ANTIALIAS_MODE_ALIASED);
+        target->PushAxisAlignedClip(RectF(0, 0, width, ImageHeight()), D2D1_ANTIALIAS_MODE_ALIASED);
         DrawPhoto();
         if (view.cropping) DrawCrop();
         target->PopAxisAlignedClip();
-        DrawBar();
+        if (ShowBar()) DrawBar();
     } else {
         const float y = height / 2;
         DrawArtwork(target.Get(), {width / 2, y - 60});
@@ -89,7 +89,7 @@ void Viewer::DrawPhoto() {
         const auto properties = BitmapProperties(PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
                                                   D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
         if (FAILED(target->CreateBitmapFromWicBitmap(source.Get(), &properties, &bitmap))) {
-            Label({0, 0, width, height - bar}, L"Couldn’t display this photo.", 0xDBDFE5);
+            Label({0, 0, width, ImageHeight()}, L"Couldn’t display this photo.", 0xDBDFE5);
             return;
         }
     }

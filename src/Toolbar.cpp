@@ -11,9 +11,45 @@ namespace {
 constexpr UINT32 mint = 0x76E3C6;
 constexpr UINT32 light = 0xE6E9EE;
 
+struct Ratio {
+    LPCWSTR name;
+    SIZE size;
+};
+constexpr Ratio ratios[] = {
+    {L"Freeform", {}}, {L"1:1", {1, 1}},
+    {L"3:2", {3, 2}}, {L"4:3", {4, 3}}, {L"5:4", {5, 4}}, {L"7:5", {7, 5}},
+    {L"16:9", {16, 9}}, {L"16:10", {8, 5}},
+    {L"2:3", {2, 3}}, {L"3:4", {3, 4}}, {L"4:5", {4, 5}}, {L"5:7", {5, 7}},
+    {L"9:16", {9, 16}}, {L"10:16", {5, 8}}
+};
+
 Box Centered(float x, float y, float w, float h) {
     return {x - w/2, y - h/2, x + w/2, y + h/2};
 }
+}
+
+void Viewer::ResetCrop() {
+    view.StartCrop();
+    view.SetAspect(ratios[ratioIndex].size);
+    Refresh();
+}
+
+void Viewer::RatioMenu(Box box) {
+    POINT anchor{LONG(box.left * dpi), LONG((box.top - 4) * dpi)};
+    ClientToScreen(window, &anchor);
+    HMENU menu = CreatePopupMenu();
+    for (unsigned i = 0; i < ARRAYSIZE(ratios); ++i) {
+        if (i == 2 || i == 8) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING | (ratioIndex == i ? MF_CHECKED : 0), i + 1, ratios[i].name);
+    }
+    UINT choice = TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD,
+                                 anchor.x, anchor.y, 0, window, nullptr);
+    DestroyMenu(menu);
+    if (choice && ratioIndex != choice - 1) {
+        ratioIndex = choice - 1;
+        view.SetAspect(ratios[ratioIndex].size);
+        Refresh();
+    }
 }
 
 void Viewer::Layout() {
@@ -31,6 +67,7 @@ void Viewer::Layout() {
         const Box box = photo.pixels ? Centered(x, height - bar / 2, w, 36)
                                      : Centered(width / 2, height / 2 + 70, 172, 46);
         buttons.push_back({action, box, hint, enabled && !worker.joinable()});
+        if (photo.pixels && !ShowBar()) return;
         info.uId = UINT_PTR(action);
         info.rect = {LONG(box.left * dpi), LONG(box.top * dpi), LONG(box.right * dpi), LONG(box.bottom * dpi)};
         info.lpszText = const_cast<LPWSTR>(hint);
@@ -38,7 +75,8 @@ void Viewer::Layout() {
     };
     if (view.cropping) {
         add(A::Reset, 34, L"Reset selection");
-        add(A::Cancel, width - 166, L"Cancel crop  (Esc)", true, 80);
+        add(A::Ratio, 121, L"Aspect ratio  ·  Hold Alt in Freeform to keep proportions", true, 118);
+        add(A::Cancel, width - 166, fullscreen ? L"Cancel crop" : L"Cancel crop  (Esc)", true, 80);
         add(A::Apply, width - 68, L"Apply crop  (Enter)", true, 104);
         return;
     }
@@ -63,6 +101,7 @@ void Viewer::Layout() {
 }
 
 Action Viewer::Hit(Point p) const {
+    if (photo.pixels && !ShowBar()) return A::None;
     for (const auto& b : buttons) {
         const auto& r = b.box;
         if (b.enabled && p.x >= r.left && p.y >= r.top && p.x < r.right && p.y < r.bottom)
@@ -114,6 +153,11 @@ void Viewer::DrawButton(const Button& button) {
     if (!photo.pixels) { caption(L"Open photo", 28); x -= 48; }
     if (a == A::Save && r.right - r.left > 60) { caption(L"Save a copy", 26); x -= 44; }
     if (a == A::Apply) { caption(L"Apply", 26); x -= 25; }
+    if (a == A::Ratio) {
+        target->DrawRoundedRectangle(RoundedRect(r, 7, 7), Ink(0x464C56));
+        Label({r.left, r.top - 1, r.right - 21, r.bottom - 1}, ratios[ratioIndex].name, color, true);
+        x = r.right - 17;
+    }
     if (a == A::Cancel) { caption(L"Cancel", 0); return; }
     if (a == A::Actual) {
         Label(r, std::to_wstring(std::lround(view.zoom * 100)) + L"%", color, true);
@@ -176,7 +220,7 @@ void Viewer::DrawButton(const Button& button) {
         line(-3, -2, 2, -2); line(2, -2, 2, -7);
         line(-3, 7, -3, 2); line(-3, 2, 3, 2); line(3, 2, 3, 7);
         break;
-    case A::More: line(-4, -2, 0, 2); line(0, 2, 4, -2); break;
+    case A::More: case A::Ratio: line(-4, -2, 0, 2); line(0, 2, 4, -2); break;
     case A::Apply: line(-6, 0, -2, 4); line(-2, 4, 6, -5); break;
     default: break;
     }

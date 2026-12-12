@@ -3,10 +3,11 @@
 #include <algorithm>
 #include <cmath>
 
-void Viewport::Resize(float w, float h, float dpiScale) {
+void Viewport::Resize(float w, float h, float dpiScale, bool full) {
     if (dpiScale <= 0) return;
     width = w;
     height = h;
+    fullscreen = full;
     pan.x *= dpi / dpiScale;
     pan.y *= dpi / dpiScale;
     dpi = dpiScale;
@@ -25,9 +26,10 @@ void Viewport::SetEdit(Edit edit) {
 
 float Viewport::FitScale() const {
     if (!pixels.cx || !pixels.cy) return 1;
-    const float x = std::max(1.f, width - 24) / pixels.cx;
-    const float y = std::max(1.f, height - 24) / pixels.cy;
-    return std::min(cropping ? 64.f : 1.f, dpi * std::min(x, y));
+    const float margin = fullscreen && !cropping ? 0.f : 24.f;
+    const float x = std::max(1.f, width - margin) / pixels.cx;
+    const float y = std::max(1.f, height - margin) / pixels.cy;
+    return std::min(cropping || fullscreen ? 64.f : 1.f, dpi * std::min(x, y));
 }
 
 void Viewport::Fit() {
@@ -66,8 +68,50 @@ D2D1_RECT_F Viewport::Bounds() const {
 void Viewport::StartCrop() {
     if (!pixels.cx || !pixels.cy) return;
     cropping = true;
+    aspect = {};
     selection = {0, 0, pixels.cx, pixels.cy};
     Fit();
+}
+
+void Viewport::SetAspect(SIZE ratio) {
+    aspect = ratio;
+    if (!aspect.cx) return; // Freeform keeps the current selection.
+    selection = {0, 0, pixels.cx, pixels.cy};
+    Constrain(0);
+}
+
+void Viewport::Constrain(int edges) {
+    if (!aspect.cx && !locked) return;
+    RECT& r = selection;
+    const double ratio = aspect.cx ? double(aspect.cx) / aspect.cy : locked;
+    const bool horizontal = (edges & (Left | Right)) != 0;
+    const bool vertical = (edges & (Top | Bottom)) != 0;
+
+    // Keep the opposite corner fixed. A single edge grows both sides of the other axis.
+    const LONG cx2 = r.left + r.right, cy2 = r.top + r.bottom;
+    const LONG maxW = edges & Left ? r.right : edges & Right ? pixels.cx - r.left :
+                      std::min(cx2, pixels.cx * 2 - cx2);
+    const LONG maxH = edges & Top ? r.bottom : edges & Bottom ? pixels.cy - r.top :
+                      std::min(cy2, pixels.cy * 2 - cy2);
+    const double w = r.right - r.left, h = r.bottom - r.top;
+    double desired = horizontal ? w : h * ratio;
+    if (horizontal && vertical) desired = (w * ratio + h) * ratio / (ratio * ratio + 1);
+    desired = std::min({desired, double(maxW), maxH * ratio});
+
+    LONG newW, newH;
+    if (aspect.cx && maxW >= aspect.cx && maxH >= aspect.cy) {
+        // Whole multiples keep preset dimensions exact, including on the saved file.
+        LONG units = std::clamp(std::lround(desired / aspect.cx), 1L,
+                                std::min(maxW / aspect.cx, maxH / aspect.cy));
+        newW = units * aspect.cx;
+        newH = units * aspect.cy;
+    } else {
+        newW = std::max(1L, std::lround(desired));
+        newH = std::max(1L, std::lround(desired / ratio));
+    }
+    const LONG x = edges & Left ? r.right - newW : edges & Right ? r.left : (cx2 - newW) / 2;
+    const LONG y = edges & Top ? r.bottom - newH : edges & Bottom ? r.top : (cy2 - newH) / 2;
+    r = {x, y, x + newW, y + newH};
 }
 
 D2D1_RECT_F Viewport::SelectionBounds() const {
@@ -128,12 +172,12 @@ LPCWSTR Viewport::CursorAt(D2D1_POINT_2F p) const {
 
 void Viewport::BeginDrag(D2D1_POINT_2F p) {
     action = Hit(p);
-    start = p;
+    last = start = p;
     startPan = pan;
     startSelection = selection;
 }
 
-void Viewport::Drag(D2D1_POINT_2F p) {
+void Viewport::Drag(D2D1_POINT_2F p, bool alt) {
     if (action == Idle) return;
     if (action == Pan) {
         pan = {startPan.x + p.x - start.x, startPan.y + p.y - start.y};
@@ -141,6 +185,14 @@ void Viewport::Drag(D2D1_POINT_2F p) {
         return;
     }
 
+    if (!aspect.cx && action != Move && alt != (locked != 0)) {
+        locked = alt ? double(selection.right - selection.left) / (selection.bottom - selection.top) : 0;
+        if (action != Draw) {
+            startSelection = selection;
+            start = last;
+        }
+    }
+    last = p;
     const float toPixel = dpi / zoom;
     selection = startSelection;
     if (action == Draw) {
@@ -150,8 +202,10 @@ void Viewport::Drag(D2D1_POINT_2F p) {
                     std::clamp(std::lround((q.y - image.top) * toPixel), 0L, pixels.cy)};
         };
         const POINT a = point(start), b = point(p);
-        if (a.x != b.x && a.y != b.y)
+        if (a.x != b.x && a.y != b.y) {
             selection = {std::min(a.x, b.x), std::min(a.y, b.y), std::max(a.x, b.x), std::max(a.y, b.y)};
+            Constrain((a.x > b.x ? Left : Right) | (a.y > b.y ? Top : Bottom));
+        }
         return;
     }
 
@@ -167,8 +221,10 @@ void Viewport::Drag(D2D1_POINT_2F p) {
     if (action & Right)  r.right = std::clamp(r.right + dx, r.left + 1, pixels.cx);
     if (action & Top)    r.top = std::clamp(r.top + dy, 0L, r.bottom - 1);
     if (action & Bottom) r.bottom = std::clamp(r.bottom + dy, r.top + 1, pixels.cy);
+    Constrain(action);
 }
 
 void Viewport::EndDrag() {
     action = Idle;
+    locked = 0;
 }

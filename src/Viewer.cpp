@@ -32,9 +32,33 @@ void Viewer::UpdateTitle() {
 
 void Viewer::Refresh() {
     hover = pressed = focus = Action::None;
+    view.Resize(width, ImageHeight(), dpi, fullscreen);
     UpdateTitle();
     Layout();
     Repaint();
+}
+
+void Viewer::ToggleFullscreen() {
+    const LONG_PTR style = GetWindowLongPtrW(window, GWL_STYLE);
+    if (!fullscreen) {
+        MONITORINFO monitor{};
+        monitor.cbSize = sizeof(monitor);
+        placement.length = sizeof(placement);
+        if (!GetWindowPlacement(window, &placement) ||
+            !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+        fullscreen = true;
+        SetWindowLongPtrW(window, GWL_STYLE, style & ~LONG_PTR(WS_OVERLAPPEDWINDOW));
+        const RECT& r = monitor.rcMonitor;
+        SetWindowPos(window, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                     SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    } else {
+        fullscreen = false;
+        SetWindowLongPtrW(window, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
+        SetWindowPlacement(window, &placement);
+        SetWindowPos(window, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE |
+                     SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
+    Refresh();
 }
 
 void Viewer::Change(Edit value) {
@@ -64,7 +88,7 @@ void Viewer::Run(Action action) {
         return b.action == action && b.enabled;
     });
     if (button == buttons.end()) return;
-    const Point center{width / 2, (height - bar) / 2};
+    const Point center{width / 2, ImageHeight() / 2};
     switch (action) {
     case Action::Open:
         if (auto file = ChoosePath(false); !file.empty()) Open(std::move(file));
@@ -83,7 +107,9 @@ void Viewer::Run(Action action) {
         view.SetEdit(edit);
         Refresh();
         break;
-    case Action::Crop: case Action::Reset: view.StartCrop(); Refresh(); break;
+    case Action::Crop: ratioIndex = 0; ResetCrop(); break;
+    case Action::Reset: ResetCrop(); break;
+    case Action::Ratio: RatioMenu(button->box); break;
     case Action::Cancel: view.SetEdit(edit); Refresh(); break;
     case Action::Apply: Change(view.Cropped()); break;
     case Action::Save: Save(false); break;
@@ -95,7 +121,12 @@ void Viewer::Run(Action action) {
 
 void Viewer::Key(UINT key) {
     const bool control = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
+    if ((key == 'F' && !control) || (key == VK_ESCAPE && fullscreen)) {
+        ToggleFullscreen();
+        return;
+    }
     if (key == VK_TAB) {
+        if (photo.pixels && !ShowBar()) return;
         const int count = int(buttons.size());
         int i = 0;
         while (i < count && buttons[i].action != focus) i++;
@@ -145,7 +176,7 @@ void Viewer::Resize() {
         target->SetDpi(dpi * 96, dpi * 96);
         target->Resize(D2D1::SizeU(area.right, area.bottom));
     }
-    view.Resize(width, height - bar, dpi);
+    view.Resize(width, ImageHeight(), dpi, fullscreen);
     Layout();
     Repaint();
 }
@@ -154,7 +185,7 @@ void Viewer::UpdateCursor(Point p) {
     LPCWSTR id = IDC_ARROW;
     if (worker.joinable()) id = IDC_APPSTARTING;
     else if (Hit(p) != Action::None) id = IDC_HAND;
-    else if (photo.pixels && p.y < height - bar) id = view.CursorAt(p);
+    else if (photo.pixels && p.y < ImageHeight()) id = view.CursorAt(p);
     SetCursor(LoadCursorW(nullptr, id));
 }
 
@@ -193,7 +224,7 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
         break;
     case WM_MOUSEMOVE:
         if (GetCapture() == window && pressed == Action::None) {
-            view.Drag(p);
+            view.Drag(p, GetKeyState(VK_MENU) < 0);
             Repaint();
         } else if (auto hit = Hit(p); hover != hit) {
             hover = hit;
@@ -204,7 +235,7 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
         return 0;
     case WM_MOUSELEAVE: hover = Action::None; Repaint(); return 0;
     case WM_LBUTTONDBLCLK:
-        if (photo.pixels && !view.cropping && p.y < height - bar && !worker.joinable()) {
+        if (photo.pixels && !view.cropping && p.y < ImageHeight() && !worker.joinable()) {
             if (view.zoom == 1) view.Fit();
             else view.ZoomTo(1, p);
             Repaint();
@@ -216,7 +247,7 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
             focus = Action::None;
             pressed = Hit(p);
             SetCapture(window);
-            if (pressed == Action::None && p.y < height - bar) view.BeginDrag(p);
+            if (pressed == Action::None && p.y < ImageHeight()) view.BeginDrag(p);
             UpdateCursor(p);
             Repaint();
         }
@@ -243,7 +274,11 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
             Repaint();
         }
         return 0;
+    case WM_SYSKEYDOWN: case WM_SYSKEYUP:
+        if (view.cropping && w == VK_MENU) return 0;
+        break;
     case WM_KEYDOWN:
+        if ((w == 'F' || w == VK_ESCAPE) && (l & (1L << 30))) return 0;
         if (!worker.joinable() && GetCapture() != window) Key(UINT(w));
         return 0;
     case WM_DROPFILES: {

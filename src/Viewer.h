@@ -13,7 +13,7 @@ using Box = D2D1_RECT_F;
 
 enum class Action {
     None, Open, Previous, Next, Minus, Actual, Plus, Fit, Undo, Left, Right, Crop,
-    Save, More, Reset, Cancel, Apply
+    Save, More, Reset, Ratio, Cancel, Apply
 };
 
 struct Button {
@@ -33,6 +33,11 @@ private:
     HWND window{}, tooltip{};
     float dpi = 1, width = 0, height = 0;
     static constexpr float bar = 60;
+    bool fullscreen = false;
+    WINDOWPLACEMENT placement{};
+    bool ShowBar() const { return !fullscreen || view.cropping; }
+    float ImageHeight() const { return height - (ShowBar() ? bar : 0.f); }
+    void ToggleFullscreen();
     static constexpr UINT fileReady = WM_APP + 1;
     static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w, LPARAM l);
     LRESULT Handle(UINT message, WPARAM w, LPARAM l);
@@ -43,6 +48,9 @@ private:
     void UpdateTitle();
     void Change(Edit edit);
     void SaveMenu();
+    unsigned ratioIndex = 0;
+    void RatioMenu(Box box);
+    void ResetCrop();
 
     Photo photo;
     std::wstring path;
