@@ -1,2 +1,4 @@
 docs/temp/**
 !docs/temp/.gitkeep
+/bin/
+/obj/
