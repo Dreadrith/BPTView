@@ -1,0 +1,183 @@
+#include "Viewer.h"
+
+#include <commctrl.h>
+#include <algorithm>
+#include <cmath>
+
+using namespace D2D1;
+using A = Action;
+
+namespace {
+constexpr UINT32 mint = 0x76E3C6;
+constexpr UINT32 light = 0xE6E9EE;
+
+Box Centered(float x, float y, float w, float h) {
+    return {x - w/2, y - h/2, x + w/2, y + h/2};
+}
+}
+
+void Viewer::Layout() {
+    if (!tooltip) return;
+    TOOLINFOW info{};
+    info.cbSize = sizeof(info);
+    info.hwnd = window;
+    info.uFlags = TTF_SUBCLASS;
+    for (const auto& b : buttons) {
+        info.uId = UINT_PTR(b.action);
+        SendMessageW(tooltip, TTM_DELTOOLW, 0, LPARAM(&info));
+    }
+    buttons.clear();
+    auto add = [&](A action, float x, LPCWSTR hint, bool enabled = true, float w = 36.f) {
+        const Box box = photo.pixels ? Centered(x, height - bar / 2, w, 36)
+                                     : Centered(width / 2, height / 2 + 70, 172, 46);
+        buttons.push_back({action, box, hint, enabled && !worker.joinable()});
+        info.uId = UINT_PTR(action);
+        info.rect = {LONG(box.left * dpi), LONG(box.top * dpi), LONG(box.right * dpi), LONG(box.bottom * dpi)};
+        info.lpszText = const_cast<LPWSTR>(hint);
+        SendMessageW(tooltip, TTM_ADDTOOLW, 0, LPARAM(&info));
+    };
+    if (view.cropping) {
+        add(A::Reset, 34, L"Reset selection");
+        add(A::Cancel, width - 166, L"Cancel crop  (Esc)", true, 80);
+        add(A::Apply, width - 68, L"Apply crop  (Enter)", true, 104);
+        return;
+    }
+    add(A::Open, 34, L"Open photo  (Ctrl+O)");
+    if (!photo.pixels) return;
+    add(A::Previous, 90, L"Previous photo  (←)", index > 0);
+    add(A::Next, 202, L"Next photo  (→)", index + 1 < files.size());
+    const bool compact = width < 840;
+    const float center = width / 2 - (compact ? 6 : 0);
+    add(A::Minus, center - 72, L"Zoom out  (−)");
+    add(A::Actual, center - 20, L"Actual size  (1)", true, 62);
+    add(A::Plus, center + 32, L"Zoom in  (+)");
+    add(A::Fit, center + 72, L"Fit to window  (0)");
+    const float saveWidth = compact ? 40.f : 128.f;
+    const float end = width - 48 - saveWidth;
+    add(A::Undo, end - 144, L"Undo  (Ctrl+Z)", !history.empty());
+    add(A::Left, end - 106, L"Rotate left  (Shift+R)");
+    add(A::Right, end - 68, L"Rotate right  (R)");
+    add(A::Crop, end - 30, L"Crop  (C)");
+    add(A::Save, end + saveWidth / 2, L"Save a copy  (Ctrl+S)", Dirty(), saveWidth);
+    add(A::More, width - 32, L"Save options", Dirty(), 32);
+}
+
+Action Viewer::Hit(Point p) const {
+    for (const auto& b : buttons) {
+        const auto& r = b.box;
+        if (b.enabled && p.x >= r.left && p.y >= r.top && p.x < r.right && p.y < r.bottom)
+            return b.action;
+    }
+    return A::None;
+}
+
+void Viewer::DrawBar() {
+    const float y = height - bar / 2;
+    target->FillRectangle(RectF(0, height - bar, width, height), Ink(0x202328));
+    target->FillRectangle(RectF(0, height - bar, width, height - bar + 1), Ink(0x30343A));
+    if (view.cropping) {
+        const RECT& r = view.selection;
+        Label(Centered(width / 2, y, 230, 36),
+              std::to_wstring(r.right - r.left) + L" × " + std::to_wstring(r.bottom - r.top) + L" px", light);
+    } else {
+        target->FillRectangle(Centered(62, y, 1, 22), Ink(0x3C4048));
+        Label(Centered(146, y, 82, 36), std::to_wstring(index + 1) + L" / " + std::to_wstring(files.size()),
+              0xC1C7D1);
+    }
+    for (const auto& b : buttons) DrawButton(b);
+}
+
+void Viewer::DrawButton(const Button& button) {
+    const A a = button.action;
+    auto r = button.box;
+    float x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2;
+    const bool accent = !photo.pixels || a == A::Apply || a == A::Save || a == A::More;
+    const bool over = hover == a, down = over && pressed == a;
+    const UINT32 color = !button.enabled ? 0x747D88 : accent ? 0x102A26 : light;
+    if (accent || over) {
+        const UINT32 fill = !button.enabled ? 0x2D3239 :
+            accent ? (down ? 0x52C5A9 : over ? 0x94EBD4 : mint) : (down ? 0x424952 : 0x343A42);
+        target->FillRoundedRectangle(RoundedRect(r, 7, 7), Ink(fill));
+        if (a == A::Save) target->FillRectangle(RectF(r.right - 7, r.top, r.right, r.bottom), brush.Get());
+        if (a == A::More) {
+            target->FillRectangle(RectF(r.left, r.top, r.left + 7, r.bottom), brush.Get());
+            target->FillRectangle(RectF(r.left, r.top + 7, r.left + 1, r.bottom - 7), Ink(color, .3f));
+        }
+    }
+    if (focus == a) {
+        Box outline{r.left - 2, r.top - 2, r.right + 2, r.bottom + 2};
+        target->DrawRoundedRectangle(RoundedRect(outline, 8, 8), Ink(0xFFFFFF), 1);
+    }
+    auto caption = [&](LPCWSTR value, float offset) {
+        Label({r.left + offset, r.top - 1, r.right, r.bottom - 1}, value, color, true);
+    };
+    if (!photo.pixels) { caption(L"Open photo", 28); x -= 48; }
+    if (a == A::Save && r.right - r.left > 60) { caption(L"Save a copy", 26); x -= 44; }
+    if (a == A::Apply) { caption(L"Apply", 26); x -= 25; }
+    if (a == A::Cancel) { caption(L"Cancel", 0); return; }
+    if (a == A::Actual) {
+        Label(r, std::to_wstring(std::lround(view.zoom * 100)) + L"%", color, true);
+        return;
+    }
+
+    // Icons use a 20 DIP square centered on the button.
+    auto pen = Ink(color);
+    auto line = [&](float x1, float y1, float x2, float y2) {
+        Point start{x + x1, y + y1}, end{x + x2, y + y2};
+        target->DrawLine(start, end, pen, 1.7f);
+        target->FillEllipse(Ellipse(start, .85f, .85f), pen);
+        target->FillEllipse(Ellipse(end, .85f, .85f), pen);
+    };
+    switch (a) {
+    case A::Open:
+        line(-9, 6, -9, -7); line(-9, -7, -3, -7); line(-3, -7, -1, -5);
+        line(-1, -5, 7, -5); line(7, -5, 7, -2); line(-9, 6, 6, 6);
+        line(-9, 6, -6, -2); line(-6, -2, 9, -2); line(9, -2, 6, 6);
+        break;
+    case A::Next: case A::Previous: {
+        float d = a == A::Next ? 3.f : -3.f;
+        line(-d, -6, d, 0); line(d, 0, -d, 6);
+        break;
+    }
+    case A::Minus: case A::Plus:
+        line(-6, 0, 6, 0);
+        if (a == A::Plus) line(0, -6, 0, 6);
+        break;
+    case A::Fit:
+        for (float i : {-1.f, 1.f}) for (float j : {-1.f, 1.f}) {
+            line(8*i, 3*j, 8*i, 7*j); line(8*i, 7*j, 4*i, 7*j);
+        }
+        break;
+    case A::Undo: case A::Reset: case A::Left: case A::Right: {
+        const bool undo = a == A::Undo;
+        const float d = a == A::Right ? -1.f : 1.f;
+        const float radius = undo ? 5.f : 7.f;
+        const float cx = undo ? 2.f : 0.f;
+        const float tip = undo ? -8.f : -4.f;
+        line(tip*d, 1-radius, (tip+3.5f)*d, -2.5f-radius);
+        line(tip*d, 1-radius, (tip+3.5f)*d, 4.5f-radius);
+        line(tip*d, 1-radius, cx*d, 1-radius);
+        const float end = undo ? 90.f : 180.f;
+        for (float i = -90; i < end; i += 15) {
+            const float angle = i * .017453293f, next = (i + 15) * .017453293f;
+            line((cx + std::cos(angle)*radius)*d, 1 + std::sin(angle)*radius,
+                 (cx + std::cos(next)*radius)*d, 1 + std::sin(next)*radius);
+        }
+        if (undo) line(2, 6, -5, 6);
+        break;
+    }
+    case A::Crop:
+        line(-5, -9, -5, 5); line(-5, 5, 9, 5);
+        line(-9, -5, 5, -5); line(5, -5, 5, 9);
+        break;
+    case A::Save:
+        line(-7, -7, 3, -7); line(3, -7, 7, -3); line(7, -3, 7, 7);
+        line(7, 7, -7, 7); line(-7, 7, -7, -7); line(-3, -7, -3, -2);
+        line(-3, -2, 2, -2); line(2, -2, 2, -7);
+        line(-3, 7, -3, 2); line(-3, 2, 3, 2); line(3, 2, 3, 7);
+        break;
+    case A::More: line(-4, -2, 0, 2); line(0, 2, 4, -2); break;
+    case A::Apply: line(-6, 0, -2, 4); line(-2, 4, 6, -5); break;
+    default: break;
+    }
+}

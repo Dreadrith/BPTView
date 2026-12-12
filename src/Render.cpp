@@ -1,0 +1,141 @@
+#include "Viewer.h"
+#include "Artwork.h"
+
+#include <algorithm>
+#include <cmath>
+#include <d2d1_1.h>
+
+using namespace D2D1;
+
+bool Viewer::InitGraphics() {
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, graphics.GetAddressOf())) ||
+        FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                   reinterpret_cast<IUnknown**>(text.GetAddressOf())))) return false;
+    auto font = [this](ComPtr<IDWriteTextFormat>& format, DWRITE_FONT_WEIGHT weight, float size) {
+        if (FAILED(text->CreateTextFormat(L"Segoe UI", nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                                          DWRITE_FONT_STRETCH_NORMAL, size, L"", &format))) return false;
+        format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        return true;
+    };
+    return font(normal, DWRITE_FONT_WEIGHT_NORMAL, 14) && font(strong, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14);
+}
+
+ID2D1Brush* Viewer::Ink(UINT32 color, float opacity) {
+    brush->SetColor(ColorF(color, opacity));
+    return brush.Get();
+}
+
+void Viewer::Label(Box box, const std::wstring& value, UINT32 color, bool bold) {
+    target->DrawText(value.c_str(), UINT32(value.size()), bold ? strong.Get() : normal.Get(),
+                     box, Ink(color), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+
+void Viewer::Paint() {
+    if (!target) {
+        auto size = SizeU(UINT32(std::round(width * dpi)), UINT32(std::round(height * dpi)));
+        if (FAILED(graphics->CreateHwndRenderTarget(RenderTargetProperties(),
+                   HwndRenderTargetProperties(window, size), &target))) return;
+        target->SetDpi(dpi * 96, dpi * 96);
+        if (FAILED(target->CreateSolidColorBrush(ColorF(0u), &brush))) {
+            target.Reset();
+            return;
+        }
+    }
+    target->BeginDraw();
+    target->Clear(ColorF(0x14161A));
+    if (photo.pixels) {
+        target->PushAxisAlignedClip(RectF(0, 0, width, height - bar), D2D1_ANTIALIAS_MODE_ALIASED);
+        DrawPhoto();
+        if (view.cropping) DrawCrop();
+        target->PopAxisAlignedClip();
+        DrawBar();
+    } else {
+        const float y = height / 2;
+        DrawArtwork(target.Get(), {width / 2, y - 60});
+        if (worker.joinable()) Label({0, y + 51, width, y + 91}, L"Opening photo…", 0xB6BEC9);
+        else {
+            DrawButton(buttons.front());
+            Label({0, y + 104, width, y + 134}, L"or drop a photo here", 0xA5ACB7);
+        }
+    }
+    if (FAILED(target->EndDraw())) {
+        bitmap.Reset();
+        brush.Reset();
+        target.Reset();
+        Repaint();
+    }
+}
+
+void Viewer::DrawPhoto() {
+    UINT w, h;
+    photo.pixels->GetSize(&w, &h);
+    if (!bitmap) {
+        ComPtr<IWICBitmapSource> source = photo.pixels;
+        const UINT limit = target->GetMaximumBitmapSize();
+        if (std::max(w, h) > limit) {
+            // The display texture has a hardware limit. Keep the source intact for saving.
+            const float ratio = float(limit) / std::max(w, h);
+            ComPtr<IWICImagingFactory> factory;
+            ComPtr<IWICBitmapScaler> scaler;
+            if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                           IID_PPV_ARGS(&factory))) &&
+                SUCCEEDED(factory->CreateBitmapScaler(&scaler)) &&
+                SUCCEEDED(scaler->Initialize(source.Get(), std::max(1u, UINT(w * ratio)),
+                                             std::max(1u, UINT(h * ratio)), WICBitmapInterpolationModeFant)))
+                source = scaler;
+        }
+        const auto properties = BitmapProperties(PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                  D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+        if (FAILED(target->CreateBitmapFromWicBitmap(source.Get(), &properties, &bitmap))) {
+            Label({0, 0, width, height - bar}, L"Couldn’t display this photo.", 0xDBDFE5);
+            return;
+        }
+    }
+    const auto size = bitmap->GetSize();
+    const RECT& r = edit.crop;
+    const Box source{r.left * size.width / w, r.top * size.height / h,
+                     r.right * size.width / w, r.bottom * size.height / h};
+    const auto bounds = view.Bounds();
+    const Point center{(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2};
+    const float halfW = (r.right - r.left) * view.zoom / (2 * dpi);
+    const float halfH = (r.bottom - r.top) * view.zoom / (2 * dpi);
+    const Box dest{center.x - halfW, center.y - halfH, center.x + halfW, center.y + halfH};
+    target->SetTransform(Matrix3x2F::Rotation(edit.turns * 90.f, center));
+    ComPtr<ID2D1DeviceContext> context;
+    if (view.zoom < .75f && SUCCEEDED(target.As(&context)))
+        context->DrawBitmap(bitmap.Get(), &dest, 1, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, &source);
+    else
+        target->DrawBitmap(bitmap.Get(), dest, 1, view.zoom >= 4 ? D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+                                                                 : D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, source);
+    target->SetTransform(Matrix3x2F::Identity());
+}
+
+void Viewer::DrawCrop() {
+    const auto image = view.Bounds();
+    auto [l, t, r, b] = view.SelectionBounds();
+    auto dim = Ink(0x05070C, .66f);
+    target->FillRectangle(RectF(image.left, image.top, image.right, t), dim);
+    target->FillRectangle(RectF(image.left, b, image.right, image.bottom), dim);
+    target->FillRectangle(RectF(image.left, t, l, b), dim);
+    target->FillRectangle(RectF(r, t, image.right, b), dim);
+    const auto rect = RectF(l, t, r, b);
+    target->DrawRectangle(rect, Ink(0x070A0E, .65f), 3);
+    target->DrawRectangle(rect, Ink(0xFFFFFF), 1);
+    if (r - l > 42 && b - t > 42) {
+        for (int i : {1, 2}) {
+            float x = l + i * (r - l) / 3, y = t + i * (b - t) / 3;
+            target->DrawLine({x, t}, {x, b}, Ink(0xFFFFFF, .55f));
+            target->DrawLine({l, y}, {r, y}, brush.Get());
+        }
+    }
+    for (float x : {l, r}) {
+        for (float y : {t, b}) {
+            const float dx = std::min(15.f, (r - l) / 3) * (x == l ? 1 : -1);
+            const float dy = std::min(15.f, (b - t) / 3) * (y == t ? 1 : -1);
+            target->DrawLine({x - (x == l ? 2 : -2), y}, {x + dx, y}, Ink(0xFFFFFF), 4);
+            target->DrawLine({x, y}, {x, y + dy}, brush.Get(), 4);
+        }
+    }
+}

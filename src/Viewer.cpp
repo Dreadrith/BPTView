@@ -1,0 +1,333 @@
+#include "Viewer.h"
+
+#include <windowsx.h>
+#include <commctrl.h>
+#include <dwmapi.h>
+#include <shellapi.h>
+#include <shlwapi.h>
+#include <algorithm>
+#include <cmath>
+
+static bool SameEdit(Edit a, Edit b) {
+    return EqualRect(&a.crop, &b.crop) && a.turns == b.turns;
+}
+
+bool Viewer::Dirty() const {
+    return !SameEdit(edit, saved);
+}
+
+void Viewer::UpdateTitle() {
+    std::wstring title;
+    if (worker.joinable()) title = job.saving ? L"Saving…   " : L"Opening…   ";
+    if (photo.pixels) {
+        LONG w = edit.crop.right - edit.crop.left, h = edit.crop.bottom - edit.crop.top;
+        if (edit.turns % 2) std::swap(w, h);
+        title += PathFindFileNameW(path.c_str());
+        if (Dirty()) title += L" *";
+        title += L"    " + std::to_wstring(w) + L" × " + std::to_wstring(h) + L"    —    ";
+    }
+    title += L"BPTView";
+    SetWindowTextW(window, title.c_str());
+}
+
+void Viewer::Refresh() {
+    hover = pressed = focus = Action::None;
+    UpdateTitle();
+    Layout();
+    Repaint();
+}
+
+void Viewer::Change(Edit value) {
+    if (!SameEdit(edit, value)) history.push_back(edit);
+    edit = value;
+    view.SetEdit(edit);
+    Refresh();
+}
+
+void Viewer::SaveMenu() {
+    const auto& box = buttons.back().box;
+    POINT anchor{LONG(box.right * dpi), LONG((box.top - 4) * dpi)};
+    ClientToScreen(window, &anchor);
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, 1, L"Save a copy…\tCtrl+S");
+    if (!photo.multipleFrames && CanSavePhoto(path))
+        AppendMenuW(menu, MF_STRING, 2, L"Replace original…");
+    UINT choice = TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD,
+                                 anchor.x, anchor.y, 0, window, nullptr);
+    DestroyMenu(menu);
+    if (choice) Save(choice == 2);
+}
+
+void Viewer::Run(Action action) {
+    if (worker.joinable()) return;
+    auto button = std::find_if(buttons.begin(), buttons.end(), [action](const Button& b) {
+        return b.action == action && b.enabled;
+    });
+    if (button == buttons.end()) return;
+    const Point center{width / 2, (height - bar) / 2};
+    switch (action) {
+    case Action::Open:
+        if (auto file = ChoosePath(false); !file.empty()) Open(std::move(file));
+        break;
+    case Action::Previous: Open(files[index - 1]); break;
+    case Action::Next: Open(files[index + 1]); break;
+    case Action::Minus: view.ZoomTo(view.zoom / 1.25f, center); break;
+    case Action::Plus: view.ZoomTo(view.zoom * 1.25f, center); break;
+    case Action::Actual: view.ZoomTo(1, center); break;
+    case Action::Fit: view.Fit(); break;
+    case Action::Left: Change({edit.crop, (edit.turns + 3) % 4}); break;
+    case Action::Right: Change({edit.crop, (edit.turns + 1) % 4}); break;
+    case Action::Undo:
+        edit = history.back();
+        history.pop_back();
+        view.SetEdit(edit);
+        Refresh();
+        break;
+    case Action::Crop: case Action::Reset: view.StartCrop(); Refresh(); break;
+    case Action::Cancel: view.SetEdit(edit); Refresh(); break;
+    case Action::Apply: Change(view.Cropped()); break;
+    case Action::Save: Save(false); break;
+    case Action::More: SaveMenu(); break;
+    default: break;
+    }
+    Repaint();
+}
+
+void Viewer::Key(UINT key) {
+    const bool control = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
+    if (key == VK_TAB) {
+        const int count = int(buttons.size());
+        int i = 0;
+        while (i < count && buttons[i].action != focus) i++;
+        if (i == count && !shift) i = -1;
+        for (int n = 0; n < count; n++) {
+            i = (i + count + (shift ? -1 : 1)) % count;
+            if (buttons[i].enabled) {
+                focus = buttons[i].action;
+                Repaint();
+                break;
+            }
+        }
+        return;
+    }
+    if (key == VK_RETURN || key == VK_SPACE) {
+        if (focus != Action::None) Run(focus);
+        else if (view.cropping) Run(Action::Apply);
+        else if (!photo.pixels) Run(Action::Open);
+        return;
+    }
+    if (view.cropping) {
+        if (key == VK_ESCAPE) Run(Action::Cancel);
+        return;
+    }
+    switch (key) {
+    case 'O': if (control) Run(Action::Open); break;
+    case 'S': if (control) Run(Action::Save); break;
+    case 'Z': if (control) Run(Action::Undo); break;
+    case VK_LEFT: Run(Action::Previous); break;
+    case VK_RIGHT: Run(Action::Next); break;
+    case VK_ADD: case VK_OEM_PLUS: Run(Action::Plus); break;
+    case VK_SUBTRACT: case VK_OEM_MINUS: Run(Action::Minus); break;
+    case '1': case VK_NUMPAD1: Run(Action::Actual); break;
+    case '0': case VK_NUMPAD0: Run(Action::Fit); break;
+    case 'R': Run(shift ? Action::Left : Action::Right); break;
+    case 'C': if (!control) Run(Action::Crop); break;
+    case VK_ESCAPE: focus = Action::None; Repaint(); break;
+    }
+}
+
+void Viewer::Resize() {
+    RECT area;
+    GetClientRect(window, &area);
+    width = area.right / dpi;
+    height = area.bottom / dpi;
+    if (target) {
+        target->SetDpi(dpi * 96, dpi * 96);
+        target->Resize(D2D1::SizeU(area.right, area.bottom));
+    }
+    view.Resize(width, height - bar, dpi);
+    Layout();
+    Repaint();
+}
+
+void Viewer::UpdateCursor(Point p) {
+    LPCWSTR id = IDC_ARROW;
+    if (worker.joinable()) id = IDC_APPSTARTING;
+    else if (Hit(p) != Action::None) id = IDC_HAND;
+    else if (photo.pixels && p.y < height - bar) id = view.CursorAt(p);
+    SetCursor(LoadCursorW(nullptr, id));
+}
+
+LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
+    const Point p{GET_X_LPARAM(l) / dpi, GET_Y_LPARAM(l) / dpi};
+    switch (message) {
+    case WM_GETMINMAXINFO:
+        reinterpret_cast<MINMAXINFO*>(l)->ptMinTrackSize = {LONG(656 * dpi), LONG(396 * dpi)};
+        return 0;
+    case WM_DPICHANGED: {
+        dpi = HIWORD(w) / 96.f;
+        auto r = reinterpret_cast<RECT*>(l);
+        SetWindowPos(window, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
+                     SWP_NOACTIVATE | SWP_NOZORDER);
+        return 0;
+    }
+    case WM_SIZE:
+        if (w != SIZE_MINIMIZED) Resize();
+        return 0;
+    case WM_PAINT: {
+        PAINTSTRUCT paint;
+        BeginPaint(window, &paint);
+        Paint();
+        EndPaint(window, &paint);
+        return 0;
+    }
+    case WM_ERASEBKGND: return 1;
+    case WM_SETCURSOR:
+        if (LOWORD(l) == HTCLIENT) {
+            POINT pt;
+            GetCursorPos(&pt);
+            ScreenToClient(window, &pt);
+            UpdateCursor({pt.x / dpi, pt.y / dpi});
+            return TRUE;
+        }
+        break;
+    case WM_MOUSEMOVE:
+        if (GetCapture() == window && pressed == Action::None) {
+            view.Drag(p);
+            Repaint();
+        } else if (auto hit = Hit(p); hover != hit) {
+            hover = hit;
+            TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, window, 0};
+            TrackMouseEvent(&tracking);
+            Repaint();
+        }
+        return 0;
+    case WM_MOUSELEAVE: hover = Action::None; Repaint(); return 0;
+    case WM_LBUTTONDBLCLK:
+        if (photo.pixels && !view.cropping && p.y < height - bar && !worker.joinable()) {
+            if (view.zoom == 1) view.Fit();
+            else view.ZoomTo(1, p);
+            Repaint();
+            return 0;
+        }
+        [[fallthrough]];
+    case WM_LBUTTONDOWN:
+        if (!worker.joinable()) {
+            focus = Action::None;
+            pressed = Hit(p);
+            SetCapture(window);
+            if (pressed == Action::None && p.y < height - bar) view.BeginDrag(p);
+            UpdateCursor(p);
+            Repaint();
+        }
+        return 0;
+    case WM_LBUTTONUP:
+        if (GetCapture() == window) {
+            const Action action = pressed;
+            ReleaseCapture();
+            if (action != Action::None && action == Hit(p)) Run(action);
+            UpdateCursor(p);
+        }
+        return 0;
+    case WM_CAPTURECHANGED:
+        pressed = Action::None;
+        view.EndDrag();
+        Repaint();
+        return 0;
+    case WM_MOUSEWHEEL:
+        if (photo.pixels && !worker.joinable() && !view.cropping) {
+            POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+            ScreenToClient(window, &pt);
+            const float factor = std::pow(1.2f, GET_WHEEL_DELTA_WPARAM(w) / float(WHEEL_DELTA));
+            view.ZoomTo(view.zoom * factor, {pt.x / dpi, pt.y / dpi});
+            Repaint();
+        }
+        return 0;
+    case WM_KEYDOWN:
+        if (!worker.joinable() && GetCapture() != window) Key(UINT(w));
+        return 0;
+    case WM_DROPFILES: {
+        auto drop = reinterpret_cast<HDROP>(w);
+        wchar_t name[MAX_PATH]{};
+        DragQueryFileW(drop, 0, name, ARRAYSIZE(name));
+        DragFinish(drop);
+        if (name[0] && !view.cropping) Open(name);
+        return 0;
+    }
+    case fileReady: FinishFile(); return 0;
+    case WM_CLOSE:
+        if (worker.joinable()) {
+            if (!job.saving) DestroyWindow(window);
+        } else Open({});
+        return 0;
+    case WM_DESTROY: PostQuitMessage(0); return 0;
+    }
+    return DefWindowProcW(window, message, w, l);
+}
+
+LRESULT CALLBACK Viewer::WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
+    auto app = reinterpret_cast<Viewer*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (message == WM_NCCREATE) {
+        app = static_cast<Viewer*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);
+        app->window = hwnd;
+        app->dpi = GetDpiForWindow(hwnd) / 96.f;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
+    }
+    return app ? app->Handle(message, w, l) : DefWindowProcW(hwnd, message, w, l);
+}
+
+bool Viewer::Create(HINSTANCE instance, int show) {
+    if (!InitGraphics()) return false;
+    WNDCLASSW wc{};
+    wc.style = CS_DBLCLKS;
+    wc.lpfnWndProc = WindowProc;
+    wc.hInstance = instance;
+    wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = L"BPTView";
+    if (!RegisterClassW(&wc)) return false;
+    RECT area{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0);
+    int w = area.right - area.left, h = area.bottom - area.top;
+    const auto scale = GetDpiForSystem() / 96.f;
+    int cx = std::min(int(1120 * scale), w * 9 / 10), cy = std::min(int(760 * scale), h * 9 / 10);
+    if (!CreateWindowExW(WS_EX_ACCEPTFILES, wc.lpszClassName, L"BPTView", WS_OVERLAPPEDWINDOW,
+                         area.left + (w - cx) / 2, area.top + (h - cy) / 2,
+                         cx, cy, nullptr, nullptr, instance, this)) return false;
+    BOOL dark = TRUE;
+    DwmSetWindowAttribute(window, 20, &dark, sizeof(dark));
+    tooltip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
+                               WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                               0, 0, 0, 0, window, nullptr, instance, nullptr);
+    Resize();
+    ShowWindow(window, show);
+    return true;
+}
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+    if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
+    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_WIN95_CLASSES};
+    InitCommonControlsEx(&controls);
+    {
+        Viewer viewer;
+        if (!viewer.Create(instance, show)) {
+            MessageBoxW(nullptr, L"Couldn’t start the photo viewer.", L"BPTView", MB_ICONERROR);
+            return 1;
+        }
+        int argc = 0;
+        auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        if (argc > 1) {
+            wchar_t path[MAX_PATH];
+            DWORD length = GetFullPathNameW(argv[1], ARRAYSIZE(path), path, nullptr);
+            if (length && length < ARRAYSIZE(path)) viewer.Open(path);
+        }
+        LocalFree(argv);
+        MSG msg;
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    CoUninitialize();
+    return 0;
+}
