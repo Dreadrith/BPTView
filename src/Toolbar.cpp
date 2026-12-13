@@ -125,8 +125,9 @@ void Viewer::DrawBar() {
               std::to_wstring(r.right - r.left) + L" × " + std::to_wstring(r.bottom - r.top) + L" px", light);
     } else {
         target->FillRectangle(Centered(62, y, 1, 22), Ink(0x3C4048));
-        Label(Centered(146, y, 82, 36), std::to_wstring(index + 1) + L" / " + std::to_wstring(files.size()),
-              0xC1C7D1);
+        if (!files.empty())
+            Label(Centered(146, y, 82, 36), std::to_wstring(index + 1) + L" / " + std::to_wstring(files.size()),
+                  0xC1C7D1);
     }
     for (const auto& b : buttons) DrawButton(b);
 }

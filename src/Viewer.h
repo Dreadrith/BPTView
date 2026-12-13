@@ -3,6 +3,7 @@
 #include "Imaging.h"
 #include "Viewport.h"
 #include <dwrite.h>
+#include <future>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -27,7 +28,6 @@ struct Button {
 class Viewer {
 public:
     bool Create(HINSTANCE instance, int show);
-    void Open(std::wstring path);
     ~Viewer();
 
 private:
@@ -40,6 +40,8 @@ private:
     float ImageHeight() const { return height - (ShowBar() ? bar : 0.f); }
     void ToggleFullscreen();
     static constexpr UINT fileReady = WM_APP + 1;
+    static constexpr UINT folderReady = WM_APP + 2;
+    static constexpr UINT rendererReady = WM_APP + 3;
     static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w, LPARAM l);
     LRESULT Handle(UINT message, WPARAM w, LPARAM l);
     void Key(UINT key);
@@ -62,6 +64,8 @@ private:
     void UploadFrame();
     std::wstring path;
     std::vector<std::wstring> files;
+    std::future<std::vector<std::wstring>> pendingFolder;
+    void FinishFolder();
     size_t index = 0;
     Viewport view;
     Edit edit{}, saved{};
@@ -75,15 +79,26 @@ private:
         bool saving = false;
         HRESULT result = S_OK;
         Photo photo;
-        std::vector<std::wstring> files;
     };
     std::shared_ptr<FileJob> pending;
     std::optional<std::wstring> afterSave;
     std::wstring ChoosePath(bool save);
+    void Open(std::wstring path);
     void Save(bool replace);
     void StartFile(std::wstring destination, bool save);
     void FinishFile();
     void ContinueTo(std::wstring destination);
+
+    // Background work owns its inputs. Closing the window never waits for it.
+    template<class F> auto Prepare(UINT message, F work) {
+        std::packaged_task task(std::move(work));
+        auto result = task.get_future();
+        std::thread([hwnd = window, message, task = std::move(task)]() mutable {
+            task();
+            PostMessageW(hwnd, message, 0, 0);
+        }).detach();
+        return result;
+    }
 
     std::vector<Button> buttons;
     Action hover{}, pressed{}, focus{};
@@ -92,13 +107,15 @@ private:
     void UpdateCursor(Point p);
     void Repaint() { InvalidateRect(window, nullptr, FALSE); }
 
-    ComPtr<ID2D1Factory> graphics;
+    bool quickStart = false;
+    std::future<ComPtr<ID2D1HwndRenderTarget>> pendingRenderer;
+    void FinishRenderer();
     ComPtr<IDWriteFactory> text;
     ComPtr<IDWriteTextFormat> normal, strong;
     ComPtr<ID2D1HwndRenderTarget> target;
     ComPtr<ID2D1SolidColorBrush> brush;
     ComPtr<ID2D1Bitmap> bitmap;
-    bool InitGraphics();
+    bool InitText();
     void Paint();
     void DrawPhoto();
     void DrawCrop();

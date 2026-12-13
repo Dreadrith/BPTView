@@ -115,20 +115,17 @@ void Viewer::Save(bool replace) {
 }
 
 void Viewer::StartFile(std::wstring destination, bool save) {
-    const bool scan = save || !Same(FolderOf(destination), FolderOf(path)) ||
-                      std::find(files.begin(), files.end(), destination) == files.end();
     pending = std::make_shared<FileJob>();
     pending->path = std::move(destination);
     pending->saving = save;
     if (save) pending->photo = photo;
     // A slow read must be able to outlive the window without accessing the viewer.
-    worker = std::thread([request = pending, hwnd = window, edit = edit, scan] {
+    worker = std::thread([request = pending, hwnd = window, edit = edit] {
         auto& job = *request;
         job.result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (SUCCEEDED(job.result)) {
             job.result = job.saving ? SavePhoto(job.photo.pixels.Get(), edit.crop, edit.turns, job.path)
                                     : LoadPhoto(job.path, job.photo);
-            if (SUCCEEDED(job.result) && scan && IsWindow(hwnd)) job.files = Neighbors(job.path);
             CoUninitialize();
         }
         PostMessageW(hwnd, fileReady, 0, 0);
@@ -165,11 +162,25 @@ void Viewer::FinishFile() {
         saved = edit;
         history.clear();
         path = std::move(job.path);
-        if (!job.files.empty()) files = std::move(job.files);
     }
     index = std::find(files.begin(), files.end(), path) - files.begin();
+    if (SUCCEEDED(job.result) && (job.saving || index == files.size())) {
+        index = 0;
+        files.clear();
+        pendingFolder = Prepare(folderReady, [file = path] { return Neighbors(file); });
+    }
     Refresh();
     if (next && SUCCEEDED(job.result)) ContinueTo(std::move(*next));
+}
+
+void Viewer::FinishFolder() {
+    // A previous folder may finish after another photo has been opened.
+    if (!pendingFolder.valid() || pendingFolder.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return;
+    files = pendingFolder.get();
+    index = std::find(files.begin(), files.end(), path) - files.begin();
+    Layout();
+    Repaint();
 }
 
 Viewer::~Viewer() {

@@ -7,9 +7,27 @@
 
 using namespace D2D1;
 
-bool Viewer::InitGraphics() {
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, graphics.GetAddressOf())) ||
-        FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+static ComPtr<ID2D1HwndRenderTarget> MakeTarget(HWND window, D2D1_SIZE_U size, D2D1_RENDER_TARGET_TYPE type) {
+    ComPtr<ID2D1Factory> factory;
+    ComPtr<ID2D1HwndRenderTarget> target;
+    if (SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())))
+        factory->CreateHwndRenderTarget(RenderTargetProperties(type),
+                                        HwndRenderTargetProperties(window, size), &target);
+    return target;
+}
+
+void Viewer::FinishRenderer() {
+    quickStart = false;
+    if (auto next = pendingRenderer.get()) {
+        bitmap.Reset();
+        brush.Reset();
+        target = std::move(next);
+        Resize();
+    } else Repaint();
+}
+
+bool Viewer::InitText() {
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                    reinterpret_cast<IUnknown**>(text.GetAddressOf())))) return false;
     auto font = [this](ComPtr<IDWriteTextFormat>& format, DWRITE_FONT_WEIGHT weight, float size) {
         if (FAILED(text->CreateTextFormat(L"Segoe UI", nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
@@ -35,14 +53,18 @@ void Viewer::Label(Box box, const std::wstring& value, UINT32 color, bool bold) 
 void Viewer::Paint() {
     if (!target) {
         auto size = SizeU(UINT32(std::round(width * dpi)), UINT32(std::round(height * dpi)));
-        if (FAILED(graphics->CreateHwndRenderTarget(RenderTargetProperties(),
-                   HwndRenderTargetProperties(window, size), &target))) return;
+        target = MakeTarget(window, size, quickStart ? D2D1_RENDER_TARGET_TYPE_SOFTWARE
+                                                   : D2D1_RENDER_TARGET_TYPE_DEFAULT);
+        if (!target) return;
         target->SetDpi(dpi * 96, dpi * 96);
-        if (FAILED(target->CreateSolidColorBrush(ColorF(0u), &brush))) {
-            target.Reset();
-            return;
-        }
     }
+    if (!brush && FAILED(target->CreateSolidColorBrush(ColorF(0u), &brush))) {
+        target.Reset();
+        return;
+    }
+    // Decoding may have finished during target creation. Skip a stale loading screen.
+    MSG message;
+    if (!photo.pixels && PeekMessageW(&message, window, fileReady, fileReady, PM_NOREMOVE)) return;
     target->BeginDraw();
     target->Clear(ColorF(0x14161A));
     if (photo.pixels) {
@@ -51,20 +73,25 @@ void Viewer::Paint() {
         if (view.cropping) DrawCrop();
         target->PopAxisAlignedClip();
         if (ShowBar()) DrawBar();
+    } else if (worker.joinable()) {
+        Label({0, height / 2 - 20, width, height / 2 + 20}, L"Opening photo…", 0xB6BEC9);
     } else {
         const float y = height / 2;
         DrawArtwork(target.Get(), {width / 2, y - 60});
-        if (worker.joinable()) Label({0, y + 51, width, y + 91}, L"Opening photo…", 0xB6BEC9);
-        else {
-            DrawButton(buttons.front());
-            Label({0, y + 104, width, y + 134}, L"or drop a photo here", 0xA5ACB7);
-        }
+        DrawButton(buttons.front());
+        Label({0, y + 104, width, y + 134}, L"or drop a photo here", 0xA5ACB7);
     }
     if (FAILED(target->EndDraw())) {
         bitmap.Reset();
         brush.Reset();
         target.Reset();
         Repaint();
+    }
+    // Prepare hardware acceleration only after the first photo is on screen.
+    if (quickStart && photo.pixels && target && !pendingRenderer.valid()) {
+        pendingRenderer = Prepare(rendererReady, [hwnd = window, size = target->GetPixelSize()] {
+            return MakeTarget(hwnd, size, D2D1_RENDER_TARGET_TYPE_DEFAULT);
+        });
     }
 }
 
@@ -101,7 +128,13 @@ void Viewer::DrawPhoto() {
         }
         const auto properties = BitmapProperties(PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
                                                   D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
-        if (FAILED(target->CreateBitmapFromWicBitmap(source.Get(), &properties, &bitmap))) {
+        // Static photos can share the decoder's read-only pixels with the software target.
+        if (quickStart && !photo.gif && std::max(w, h) <= limit) {
+            ComPtr<IWICBitmapLock> lock;
+            if (SUCCEEDED(photo.pixels->Lock(nullptr, WICBitmapLockRead, &lock)))
+                target->CreateSharedBitmap(__uuidof(IWICBitmapLock), lock.Get(), &properties, &bitmap);
+        }
+        if (!bitmap && FAILED(target->CreateBitmapFromWicBitmap(source.Get(), &properties, &bitmap))) {
             Label({0, 0, width, ImageHeight()}, L"Couldn’t display this photo.", 0xDBDFE5);
             return;
         }
@@ -117,7 +150,7 @@ void Viewer::DrawPhoto() {
     const Box dest{center.x - halfW, center.y - halfH, center.x + halfW, center.y + halfH};
     target->SetTransform(Matrix3x2F::Rotation(edit.turns * 90.f, center));
     ComPtr<ID2D1DeviceContext> context;
-    if (view.zoom < .75f && SUCCEEDED(target.As(&context)))
+    if (view.zoom < .75f && !quickStart && SUCCEEDED(target.As(&context)))
         context->DrawBitmap(bitmap.Get(), &dest, 1, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, &source);
     else
         target->DrawBitmap(bitmap.Get(), dest, 1, view.zoom >= 4 ? D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR

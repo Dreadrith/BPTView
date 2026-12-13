@@ -333,6 +333,8 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
         return 0;
     }
     case fileReady: FinishFile(); return 0;
+    case folderReady: FinishFolder(); return 0;
+    case rendererReady: FinishRenderer(); return 0;
     case WM_CLOSE:
         if (worker.joinable()) {
             if (pending->saving) afterSave = L"";
@@ -359,7 +361,6 @@ LRESULT CALLBACK Viewer::WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l)
 }
 
 bool Viewer::Create(HINSTANCE instance, int show) {
-    if (!InitGraphics()) return false;
     WNDCLASSW wc{};
     wc.style = CS_DBLCLKS;
     wc.lpfnWndProc = WindowProc;
@@ -376,6 +377,20 @@ bool Viewer::Create(HINSTANCE instance, int show) {
     if (!CreateWindowExW(WS_EX_ACCEPTFILES, wc.lpszClassName, L"BPTView", WS_OVERLAPPEDWINDOW,
                          area.left + (w - cx) / 2, area.top + (h - cy) / 2,
                          cx, cy, nullptr, nullptr, instance, this)) return false;
+
+    // Decode the launch photo while the UI thread prepares the renderer and controls.
+    int argc = 0;
+    auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argc > 1) {
+        wchar_t file[MAX_PATH];
+        DWORD length = GetFullPathNameW(argv[1], ARRAYSIZE(file), file, nullptr);
+        if (length && length < ARRAYSIZE(file)) Open(file);
+    }
+    LocalFree(argv);
+    quickStart = worker.joinable();
+    if (!InitText()) return false;
+    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_WIN95_CLASSES};
+    InitCommonControlsEx(&controls);
     BOOL dark = TRUE;
     DwmSetWindowAttribute(window, 20, &dark, sizeof(dark));
     tooltip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
@@ -388,22 +403,12 @@ bool Viewer::Create(HINSTANCE instance, int show) {
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
-    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_WIN95_CLASSES};
-    InitCommonControlsEx(&controls);
     {
         Viewer viewer;
         if (!viewer.Create(instance, show)) {
             MessageBoxW(nullptr, L"Couldn’t start the photo viewer.", L"BPTView", MB_ICONERROR);
             return 1;
         }
-        int argc = 0;
-        auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-        if (argc > 1) {
-            wchar_t path[MAX_PATH];
-            DWORD length = GetFullPathNameW(argv[1], ARRAYSIZE(path), path, nullptr);
-            if (length && length < ARRAYSIZE(path)) viewer.Open(path);
-        }
-        LocalFree(argv);
         MSG msg;
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
             TranslateMessage(&msg);

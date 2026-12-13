@@ -1,6 +1,7 @@
 # Issues
 
 ## Open
+I-005 - In progress - Faster photo opening
 
 ## Closed
 I-001 - Closed - Windows photo viewer and basic editing
