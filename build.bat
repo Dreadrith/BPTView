@@ -11,7 +11,10 @@ if not exist bin mkdir bin
 if not exist obj mkdir obj
 set "TEMP=%CD%\obj"
 set "TMP=%TEMP%"
-rc /nologo /i src /fo obj\BPTView.res src\BPTView.rc || exit /b 1
+set "BPTVIEW_VERSION=%~1"
+if not defined BPTVIEW_VERSION set "BPTVIEW_VERSION=1.0.0"
+rc /nologo /i src /d BPTVIEW_VERSION=%BPTVIEW_VERSION:.=,%,0 /d BPTVIEW_VERSION_TEXT=\"%BPTVIEW_VERSION%\" ^
+    /fo obj\BPTView.res src\BPTView.rc || exit /b 1
 cl /nologo /std:c++17 /utf-8 /EHsc /W4 /O2 /MT /GL /MP /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_WIN32_WINNT=0x0A00 ^
     /Foobj\ /Febin\BPTView.exe src\*.cpp obj\BPTView.res ^
     /link /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF /MANIFEST:EMBED /MANIFESTINPUT:src\BPTView.manifest ^
