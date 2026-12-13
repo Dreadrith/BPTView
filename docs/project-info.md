@@ -9,7 +9,7 @@ BPTView is a portable Windows 10 photo viewer with basic editing.
 - `build.bat` release build
 
 ## Dev notes
-Native C++17, Direct2D, DirectWrite and Windows Imaging Component (WIC).
+Native C++17, Direct2D, DirectWrite and Windows Imaging Component (WIC). Build intermediates and compiler temp files stay in `obj/`.
 
 ## State
 - This project is in indie local only development, so do not implement migrations and fallback code for it when making changes. <!-- ALWAYS KEEP THIS POINT -->

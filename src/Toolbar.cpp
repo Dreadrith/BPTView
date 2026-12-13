@@ -90,6 +90,11 @@ void Viewer::Layout() {
     add(A::Actual, center - 20, L"Actual size  (1)", true, 62);
     add(A::Plus, center + 32, L"Zoom in  (+)");
     add(A::Fit, center + 72, L"Fit to window  (0)");
+    if (photo.gif) {
+        if (photo.multipleFrames)
+            add(A::Playback, width - 68, playing ? L"Pause  (Space)" : L"Play  (Space)", true, 104);
+        return;
+    }
     const float saveWidth = compact ? 40.f : 128.f;
     const float end = width - 48 - saveWidth;
     add(A::Undo, end - 144, L"Undo  (Ctrl+Z)", !history.empty());
@@ -130,7 +135,7 @@ void Viewer::DrawButton(const Button& button) {
     const A a = button.action;
     auto r = button.box;
     float x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2;
-    const bool accent = !photo.pixels || a == A::Apply || a == A::Save || a == A::More;
+    const bool accent = !photo.pixels || a == A::Apply || a == A::Save || a == A::More || a == A::Playback;
     const bool over = hover == a, down = over && pressed == a;
     const UINT32 color = !button.enabled ? 0x747D88 : accent ? 0x102A26 : light;
     if (accent || over) {
@@ -153,6 +158,18 @@ void Viewer::DrawButton(const Button& button) {
     if (!photo.pixels) { caption(L"Open photo", 28); x -= 48; }
     if (a == A::Save && r.right - r.left > 60) { caption(L"Save a copy", 26); x -= 44; }
     if (a == A::Apply) { caption(L"Apply", 26); x -= 25; }
+    if (a == A::Playback) {
+        caption(playing ? L"Pause" : L"Play", 24);
+        x -= 24;
+        if (playing) {
+            target->FillRectangle(Centered(x - 3, y, 3, 13), Ink(color));
+            target->FillRectangle(Centered(x + 3, y, 3, 13), brush.Get());
+        } else {
+            for (int i = 0; i < 11; ++i)
+                target->FillRectangle(Centered(x - 4 + i, y, 1, 13.f - i * 1.2f), Ink(color));
+        }
+        return;
+    }
     if (a == A::Ratio) {
         target->DrawRoundedRectangle(RoundedRect(r, 7, 7), Ink(0x464C56));
         Label({r.left, r.top - 1, r.right - 21, r.bottom - 1}, ratios[ratioIndex].name, color, true);

@@ -3,14 +3,21 @@
 #include <windows.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include <memory>
 #include <string>
+
+struct Gif;
 
 struct Photo {
     Microsoft::WRL::ComPtr<IWICBitmap> pixels;
     int turns = 0;
     bool multipleFrames = false;
+    std::shared_ptr<Gif> gif;
+    UINT delayMs = 0;
 };
 
+HRESULT LoadGif(IWICImagingFactory* factory, const std::wstring& path, Photo& photo);
+HRESULT AdvanceGif(Photo& photo);
 bool IsPhotoPath(const std::wstring& path);
 bool CanSavePhoto(const std::wstring& path);
 HRESULT LoadPhoto(const std::wstring& path, Photo& photo);

@@ -68,6 +68,19 @@ void Viewer::Paint() {
     }
 }
 
+void Viewer::UploadFrame() {
+    if (!bitmap) return;
+    const auto size = bitmap->GetPixelSize();
+    UINT widthPx, heightPx, bytes, stride;
+    photo.pixels->GetSize(&widthPx, &heightPx);
+    ComPtr<IWICBitmapLock> lock;
+    BYTE* data;
+    if (size.width != widthPx || size.height != heightPx ||
+        FAILED(photo.pixels->Lock(nullptr, WICBitmapLockRead, &lock)) ||
+        FAILED(lock->GetStride(&stride)) || FAILED(lock->GetDataPointer(&bytes, &data)) ||
+        FAILED(bitmap->CopyFromMemory(nullptr, data, stride))) bitmap.Reset();
+}
+
 void Viewer::DrawPhoto() {
     UINT w, h;
     photo.pixels->GetSize(&w, &h);

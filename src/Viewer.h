@@ -14,7 +14,7 @@ using Box = D2D1_RECT_F;
 
 enum class Action {
     None, Open, Previous, Next, Minus, Actual, Plus, Fit, Undo, Left, Right, Crop,
-    Save, More, Reset, Ratio, Cancel, Apply
+    Save, More, Reset, Ratio, Cancel, Apply, Playback
 };
 
 struct Button {
@@ -54,6 +54,12 @@ private:
     void ResetCrop();
 
     Photo photo;
+    bool playing = false;
+    static constexpr UINT_PTR gifTimer = 1;
+    ULONGLONG frameDue = 0;
+    void ScheduleFrame();
+    void NextFrame();
+    void UploadFrame();
     std::wstring path;
     std::vector<std::wstring> files;
     size_t index = 0;

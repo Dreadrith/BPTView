@@ -33,9 +33,39 @@ void Viewer::UpdateTitle() {
 void Viewer::Refresh() {
     hover = pressed = focus = Action::None;
     view.Resize(width, ImageHeight(), dpi, fullscreen);
+    ScheduleFrame();
     UpdateTitle();
     Layout();
     Repaint();
+}
+
+void Viewer::ScheduleFrame() {
+    if (!playing || worker.joinable() || IsIconic(window) || !IsWindowEnabled(window)) {
+        if (frameDue) KillTimer(window, gifTimer);
+        frameDue = 0;
+        return;
+    }
+    const auto now = GetTickCount64();
+    if (!frameDue) frameDue = now + photo.delayMs;
+    SetTimer(window, gifTimer, frameDue > now ? UINT(frameDue - now) : USER_TIMER_MINIMUM, nullptr);
+}
+
+void Viewer::NextFrame() {
+    if (!frameDue) return;
+    if (GetTickCount64() >= frameDue) {
+        if (AdvanceGif(photo) != S_OK) {
+            playing = false;
+            photo.delayMs = 0;
+            Layout();
+        } else {
+            UploadFrame();
+            // Schedule from the previous deadline to avoid accumulating timer jitter.
+            frameDue += photo.delayMs;
+            if (frameDue < GetTickCount64()) frameDue = 0;
+        }
+        Repaint();
+    }
+    ScheduleFrame();
 }
 
 void Viewer::ToggleFullscreen() {
@@ -99,6 +129,11 @@ void Viewer::Run(Action action) {
     case Action::Plus: view.ZoomTo(view.zoom * 1.25f, center); break;
     case Action::Actual: view.ZoomTo(1, center); break;
     case Action::Fit: view.Fit(); break;
+    case Action::Playback:
+        playing = !playing;
+        ScheduleFrame();
+        Layout();
+        break;
     case Action::Left: Change({edit.crop, (edit.turns + 3) % 4}); break;
     case Action::Right: Change({edit.crop, (edit.turns + 1) % 4}); break;
     case Action::Undo:
@@ -143,6 +178,7 @@ void Viewer::Key(UINT key) {
     }
     if (key == VK_RETURN || key == VK_SPACE) {
         if (focus != Action::None) Run(focus);
+        else if (key == VK_SPACE && photo.gif) Run(Action::Playback);
         else if (view.cropping) Run(Action::Apply);
         else if (!photo.pixels) Run(Action::Open);
         return;
@@ -204,6 +240,13 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
     }
     case WM_SIZE:
         if (w != SIZE_MINIMIZED) Resize();
+        ScheduleFrame();
+        return 0;
+    case WM_ENABLE:
+        ScheduleFrame();
+        return 0;
+    case WM_TIMER:
+        if (w == gifTimer) NextFrame();
         return 0;
     case WM_PAINT: {
         PAINTSTRUCT paint;
@@ -278,7 +321,7 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
         if (view.cropping && w == VK_MENU) return 0;
         break;
     case WM_KEYDOWN:
-        if ((w == 'F' || w == VK_ESCAPE) && (l & (1L << 30))) return 0;
+        if ((w == 'F' || w == VK_ESCAPE || w == VK_SPACE) && (l & (1L << 30))) return 0;
         if (!worker.joinable() && GetCapture() != window) Key(UINT(w));
         return 0;
     case WM_DROPFILES: {
@@ -296,7 +339,10 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
             else DestroyWindow(window);
         } else Open({});
         return 0;
-    case WM_DESTROY: PostQuitMessage(0); return 0;
+    case WM_DESTROY:
+        if (frameDue) KillTimer(window, gifTimer);
+        PostQuitMessage(0);
+        return 0;
     }
     return DefWindowProcW(window, message, w, l);
 }

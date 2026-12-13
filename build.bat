@@ -9,6 +9,8 @@ if not defined VS (
 call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
 if not exist bin mkdir bin
 if not exist obj mkdir obj
+set "TEMP=%CD%\obj"
+set "TMP=%TEMP%"
 rc /nologo /i src /fo obj\BPTView.res src\BPTView.rc || exit /b 1
 cl /nologo /std:c++17 /utf-8 /EHsc /W4 /O2 /MT /GL /MP /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_WIN32_WINNT=0x0A00 ^
     /Foobj\ /Febin\BPTView.exe src\*.cpp obj\BPTView.res ^

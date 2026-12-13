@@ -154,6 +154,7 @@ void Viewer::FinishFile() {
         if (!job.saving) {
             bitmap.Reset();
             photo = std::move(job.photo);
+            playing = photo.gif && photo.multipleFrames;
             UINT w, h;
             photo.pixels->GetSize(&w, &h);
             edit = {{0, 0, LONG(w), LONG(h)}, photo.turns};

@@ -98,6 +98,9 @@ HRESULT LoadPhoto(const std::wstring& path, Photo& photo) {
     ComPtr<IWICBitmapDecoder> decoder;
     RETURN_IF_FAILED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
                                                        WICDecodeMetadataCacheOnDemand, &decoder));
+    GUID format;
+    RETURN_IF_FAILED(decoder->GetContainerFormat(&format));
+    if (format == GUID_ContainerFormatGif) return LoadGif(factory.Get(), path, photo);
     UINT count;
     RETURN_IF_FAILED(decoder->GetFrameCount(&count));
     ComPtr<IWICBitmapFrameDecode> frame;
