@@ -12,7 +12,6 @@ The user is the 'Owner'. He is the product owner commissioning the product that 
 
 ## Boundaries
 - When verifying, focus and only go over the affected surfaces rather than going through all the paths unless the owner approves otherwise.
-- Run `pwsh ~/.codex/scripts/Exit-ComputerUse.ps1` after computer use interaction sequences to keep it off while coding or building.
 - Do not perform hash checks on local or LAN transfers.
 - Do not use cmd, powershell, or .ps1 files to write to a protected file's content. Instead, ask the owner to make such writes, giving them clear easy instructions on how to, unless the owner asks you to do the edit that way.
 - Preferably, don't use `--` in powershell, cmd, nor git commands.
