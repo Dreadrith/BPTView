@@ -1,9 +1,9 @@
 # Issues
 
 ## Open
-I-004 - In progress - GIF playback
 
 ## Closed
 I-001 - Closed - Windows photo viewer and basic editing
 I-002 - Closed - Crop ratios and fullscreen viewing
 I-003 - Closed - Background CPU use when opening a OneDrive photo
+I-004 - Closed - GIF playback
