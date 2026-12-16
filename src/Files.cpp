@@ -124,7 +124,7 @@ void Viewer::StartFile(std::wstring destination, bool save) {
         auto& job = *request;
         job.result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (SUCCEEDED(job.result)) {
-            job.result = job.saving ? SavePhoto(job.photo.pixels.Get(), edit.crop, edit.turns, job.path)
+            job.result = job.saving ? SavePhoto(job.photo, edit.crop, edit.turns, job.path)
                                     : LoadPhoto(job.path, job.photo);
             CoUninitialize();
         }
@@ -151,6 +151,8 @@ void Viewer::FinishFile() {
         if (!job.saving) {
             bitmap.Reset();
             photo = std::move(job.photo);
+            drawing = false;
+            copied = false;
             playing = photo.gif && photo.frameCount > 1;
             UINT w, h;
             photo.pixels->GetSize(&w, &h);
@@ -160,6 +162,7 @@ void Viewer::FinishFile() {
             photo.frameCount = 1;
         }
         saved = edit;
+        savedMarks = photo.marks.size();
         history.clear();
         path = std::move(job.path);
     }

@@ -156,6 +156,14 @@ void Viewer::DrawPhoto() {
         target->DrawBitmap(bitmap.Get(), dest, 1, view.zoom >= 4 ? D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
                                                                  : D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, source);
     target->SetTransform(Matrix3x2F::Identity());
+    if (!photo.marks.empty() || !stroke.points.empty()) {
+        target->PushAxisAlignedClip(bounds, D2D1_ANTIALIAS_MODE_ALIASED);
+        target->SetTransform(MarkTransform());
+        for (const auto& mark : photo.marks) DrawMark(target.Get(), brush.Get(), mark);
+        if (!stroke.points.empty()) DrawMark(target.Get(), brush.Get(), stroke);
+        target->SetTransform(Matrix3x2F::Identity());
+        target->PopAxisAlignedClip();
+    }
 }
 
 void Viewer::DrawCrop() {

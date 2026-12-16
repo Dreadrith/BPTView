@@ -40,6 +40,34 @@ HRESULT Transform(IWICImagingFactory* factory, ComPtr<IWICBitmapSource>& source,
     return S_OK;
 }
 
+HRESULT EditedImage(IWICImagingFactory* factory, const Photo& photo, RECT crop, int turns,
+                    ComPtr<IWICBitmapSource>& source) {
+    ComPtr<IWICBitmapClipper> clipper;
+    RETURN_IF_FAILED(factory->CreateBitmapClipper(&clipper));
+    const WICRect area{crop.left, crop.top, crop.right - crop.left, crop.bottom - crop.top};
+    RETURN_IF_FAILED(clipper->Initialize(photo.pixels.Get(), &area));
+    source = clipper;
+    if (!photo.marks.empty()) {
+        // Paint into a private full-resolution copy. The original must remain available for undo.
+        ComPtr<IWICBitmap> canvas;
+        RETURN_IF_FAILED(factory->CreateBitmapFromSource(source.Get(), WICBitmapCacheOnLoad, &canvas));
+        ComPtr<ID2D1Factory> d2d;
+        RETURN_IF_FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.GetAddressOf()));
+        ComPtr<ID2D1RenderTarget> target;
+        const auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+        RETURN_IF_FAILED(d2d->CreateWicBitmapRenderTarget(canvas.Get(), properties, &target));
+        ComPtr<ID2D1SolidColorBrush> brush;
+        RETURN_IF_FAILED(target->CreateSolidColorBrush(D2D1::ColorF(0u), &brush));
+        target->BeginDraw();
+        target->SetTransform(D2D1::Matrix3x2F::Translation(-float(crop.left), -float(crop.top)));
+        for (const auto& mark : photo.marks) DrawMark(target.Get(), brush.Get(), mark);
+        RETURN_IF_FAILED(target->EndDraw());
+        source = canvas;
+    }
+    return Transform(factory, source, static_cast<WICBitmapTransformOptions>(turns));
+}
+
 HRESULT Encode(IWICImagingFactory* factory, IWICBitmapSource* source, const GUID& format,
                const wchar_t* file) {
     ComPtr<IWICStream> stream;
@@ -124,18 +152,57 @@ HRESULT LoadPhoto(const std::wstring& path, Photo& photo) {
     return S_OK;
 }
 
-HRESULT SavePhoto(IWICBitmap* pixels, RECT crop, int turns, const std::wstring& path) {
+HRESULT CopyPhoto(HWND window, const Photo& photo, RECT crop, int turns) {
+    ComPtr<IWICImagingFactory> factory;
+    RETURN_IF_FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                      IID_PPV_ARGS(&factory)));
+    ComPtr<IWICBitmapSource> source, bgra;
+    RETURN_IF_FAILED(EditedImage(factory.Get(), photo, crop, turns, source));
+    RETURN_IF_FAILED(WICConvertBitmapSource(GUID_WICPixelFormat32bppBGRA, source.Get(), &bgra));
+    UINT w, h;
+    RETURN_IF_FAILED(bgra->GetSize(&w, &h));
+    if (!h || w > UINT_MAX / 4 / h) return E_OUTOFMEMORY;
+    const UINT bytes = w * h * 4;
+    HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(BITMAPV5HEADER) + bytes);
+    if (!data) return E_OUTOFMEMORY;
+    auto header = static_cast<BITMAPV5HEADER*>(GlobalLock(data));
+    if (!header) {
+        GlobalFree(data);
+        return E_OUTOFMEMORY;
+    }
+    header->bV5Size = sizeof(*header);
+    header->bV5Width = LONG(w);
+    header->bV5Height = -LONG(h); // WIC rows run top to bottom.
+    header->bV5Planes = 1;
+    header->bV5BitCount = 32;
+    header->bV5Compression = BI_BITFIELDS;
+    header->bV5SizeImage = bytes;
+    header->bV5RedMask = 0x00FF0000;
+    header->bV5GreenMask = 0x0000FF00;
+    header->bV5BlueMask = 0x000000FF;
+    header->bV5AlphaMask = 0xFF000000;
+    header->bV5CSType = LCS_sRGB;
+    HRESULT hr = bgra->CopyPixels(nullptr, w * 4, bytes, reinterpret_cast<BYTE*>(header + 1));
+    GlobalUnlock(data);
+    if (SUCCEEDED(hr)) {
+        hr = E_FAIL;
+        if (OpenClipboard(window)) {
+            if (EmptyClipboard() && SetClipboardData(CF_DIBV5, data)) hr = S_OK;
+            CloseClipboard();
+        }
+    }
+    if (FAILED(hr)) GlobalFree(data); // On success Windows owns the buffer.
+    return hr;
+}
+
+HRESULT SavePhoto(const Photo& photo, RECT crop, int turns, const std::wstring& path) {
     const GUID* format = SaveFormat(Extension(path));
     if (!format) return WINCODEC_ERR_UNSUPPORTEDOPERATION;
     ComPtr<IWICImagingFactory> factory;
     RETURN_IF_FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                                       IID_PPV_ARGS(&factory)));
-    ComPtr<IWICBitmapClipper> clipper;
-    RETURN_IF_FAILED(factory->CreateBitmapClipper(&clipper));
-    const WICRect area{crop.left, crop.top, crop.right - crop.left, crop.bottom - crop.top};
-    RETURN_IF_FAILED(clipper->Initialize(pixels, &area));
-    ComPtr<IWICBitmapSource> source = clipper;
-    RETURN_IF_FAILED(Transform(factory.Get(), source, static_cast<WICBitmapTransformOptions>(turns)));
+    ComPtr<IWICBitmapSource> source;
+    RETURN_IF_FAILED(EditedImage(factory.Get(), photo, crop, turns, source));
 
     // Keep the original intact until encoding succeeds and the stream has closed.
     const auto directory = path.substr(0, path.find_last_of(L"/\\") + 1);

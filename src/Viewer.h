@@ -15,8 +15,11 @@ using Box = D2D1_RECT_F;
 
 enum class Action {
     None, Open, Previous, Next, Minus, Actual, Plus, Fit, Undo, Left, Right, Crop,
-    Save, More, Reset, Ratio, Cancel, Apply, Playback, FrameBack, FrameForward, Timeline
+    Save, More, Reset, Ratio, Cancel, Apply, Playback, FrameBack, FrameForward, Timeline,
+    Copy, Draw, Pen, Line, Arrow, Rectangle, Ellipse, Color, Thickness, Done
 };
+
+constexpr Action toolActions[] = {Action::Pen, Action::Line, Action::Arrow, Action::Rectangle, Action::Ellipse};
 
 struct Button {
     Action action;
@@ -37,7 +40,7 @@ private:
     bool fullscreen = false;
     WINDOWPLACEMENT placement{};
     bool Paused() const { return photo.gif && photo.frameCount > 1 && !playing; }
-    bool ShowBar() const { return !fullscreen || view.cropping || Paused(); }
+    bool ShowBar() const { return !fullscreen || view.cropping || drawing || Paused(); }
     float ImageHeight() const { return height - (ShowBar() ? bar : 0.f); }
     void ToggleFullscreen();
     static constexpr UINT fileReady = WM_APP + 1;
@@ -55,6 +58,15 @@ private:
     unsigned ratioIndex = 0;
     void RatioMenu(Box box);
     void ResetCrop();
+    bool drawing = false, copied = false;
+    static constexpr UINT_PTR copyTimer = 2;
+    Mark stroke;
+    D2D1::Matrix3x2F MarkTransform() const;
+    void AddPoint(Point p);
+    void FinishMark();
+    void PickColor();
+    void ThicknessMenu(Box box);
+    void Copy();
 
     Photo photo;
     bool playing = false;
@@ -73,7 +85,12 @@ private:
     size_t index = 0;
     Viewport view;
     Edit edit{}, saved{};
-    std::vector<Edit> history;
+    struct Snapshot {
+        Edit edit;
+        size_t markCount;
+    };
+    std::vector<Snapshot> history;
+    size_t savedMarks = 0;
     bool Dirty() const;
 
     // One file operation at a time. The UI consumes the results only after join().

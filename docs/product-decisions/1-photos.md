@@ -10,5 +10,5 @@ I-001, I-002, I-004, I-008, I-009
 - (✓) D-1-007 — F enters fullscreen and fits the whole image regardless of prior zoom. Esc exits fullscreen.
 - (✓) D-1-008 — GIF playback continues during drags. GIF editing and saving are unavailable.
 - (✓) D-1-009 — Paused GIFs show the frame number, count, previous/next frame and a draggable slider. Playback hides them.
-- (-) D-1-010 — Draw freehand, lines, arrows, rectangles and ellipses on photos with color, thickness and undo.
-- (-) D-1-011 — Copy the edited image to the clipboard without saving.
+- (✓) D-1-010 — Draw freehand, lines, arrows, rectangles and ellipses on photos with color, thickness and undo.
+- (✓) D-1-011 — Copy the edited image to the clipboard without saving.

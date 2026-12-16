@@ -13,7 +13,7 @@ static bool SameEdit(Edit a, Edit b) {
 }
 
 bool Viewer::Dirty() const {
-    return !SameEdit(edit, saved);
+    return !SameEdit(edit, saved) || savedMarks != photo.marks.size();
 }
 
 void Viewer::UpdateTitle() {
@@ -106,10 +106,17 @@ void Viewer::ToggleFullscreen() {
 }
 
 void Viewer::Change(Edit value) {
-    if (!SameEdit(edit, value)) history.push_back(edit);
+    if (!SameEdit(edit, value)) history.push_back({edit, photo.marks.size()});
     edit = value;
     view.SetEdit(edit);
     Refresh();
+}
+
+void Viewer::Copy() {
+    const Edit image = view.Cropped();
+    copied = SUCCEEDED(CopyPhoto(window, photo, image.crop, image.turns));
+    if (copied) SetTimer(window, copyTimer, 1200, nullptr);
+    else MessageBoxW(window, L"Couldn’t copy the image. Try again.", L"BPTView", MB_ICONERROR);
 }
 
 void Viewer::SaveMenu() {
@@ -156,12 +163,22 @@ void Viewer::Run(Action action) {
         break;
     case Action::Left: Change({edit.crop, (edit.turns + 3) % 4}); break;
     case Action::Right: Change({edit.crop, (edit.turns + 1) % 4}); break;
-    case Action::Undo:
-        edit = history.back();
+    case Action::Undo: {
+        const auto previous = history.back();
         history.pop_back();
-        view.SetEdit(edit);
+        photo.marks.resize(previous.markCount);
+        if (!SameEdit(edit, previous.edit)) {
+            edit = previous.edit;
+            view.SetEdit(edit);
+        }
         Refresh();
         break;
+    }
+    case Action::Copy: Copy(); break;
+    case Action::Draw: drawing = true; Refresh(); break;
+    case Action::Done: drawing = false; Refresh(); break;
+    case Action::Color: PickColor(); break;
+    case Action::Thickness: ThicknessMenu(button->box); break;
     case Action::Crop: ratioIndex = 0; ResetCrop(); break;
     case Action::Reset: ResetCrop(); break;
     case Action::Ratio: RatioMenu(button->box); break;
@@ -169,7 +186,10 @@ void Viewer::Run(Action action) {
     case Action::Apply: Change(view.Cropped()); break;
     case Action::Save: Save(false); break;
     case Action::More: SaveMenu(); break;
-    default: break;
+    default:
+        for (size_t i = 0; i < ARRAYSIZE(toolActions); ++i)
+            if (action == toolActions[i]) stroke.tool = Tool(i);
+        break;
     }
     Repaint();
 }
@@ -200,7 +220,12 @@ void Viewer::Key(UINT key) {
         if (key == VK_SPACE && photo.gif) Run(Action::Playback);
         else if (focus != Action::None) Run(focus);
         else if (view.cropping) Run(Action::Apply);
+        else if (drawing) Run(Action::Done);
         else if (!photo.pixels) Run(Action::Open);
+        return;
+    }
+    if (control && key == 'C') {
+        Run(Action::Copy);
         return;
     }
     if (view.cropping) {
@@ -220,8 +245,12 @@ void Viewer::Key(UINT key) {
     case '1': case VK_NUMPAD1: Run(Action::Actual); break;
     case '0': case VK_NUMPAD0: Run(Action::Fit); break;
     case 'R': Run(shift ? Action::Left : Action::Right); break;
-    case 'C': if (!control) Run(Action::Crop); break;
-    case VK_ESCAPE: focus = Action::None; Repaint(); break;
+    case 'C': Run(Action::Crop); break;
+    case 'D': if (!control) Run(drawing ? Action::Done : Action::Draw); break;
+    case VK_ESCAPE:
+        if (drawing) Run(Action::Done);
+        else { focus = Action::None; Repaint(); }
+        break;
     }
 }
 
@@ -243,7 +272,7 @@ void Viewer::UpdateCursor(Point p) {
     LPCWSTR id = IDC_ARROW;
     if (worker.joinable()) id = IDC_APPSTARTING;
     else if (Hit(p) != Action::None) id = IDC_HAND;
-    else if (photo.pixels && p.y < ImageHeight()) id = view.CursorAt(p);
+    else if (photo.pixels && p.y < ImageHeight()) id = drawing ? IDC_CROSS : view.CursorAt(p);
     SetCursor(LoadCursorW(nullptr, id));
 }
 
@@ -269,6 +298,11 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
         return 0;
     case WM_TIMER:
         if (w == gifTimer) NextFrame();
+        if (w == copyTimer) {
+            KillTimer(window, copyTimer);
+            copied = false;
+            Repaint();
+        }
         return 0;
     case WM_MOVING:
         if (frameDue && GetTickCount64() >= frameDue) NextFrame();
@@ -296,7 +330,8 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
         if (pressed == Action::Timeline) {
             Scrub(p.x);
         } else if (GetCapture() == window && pressed == Action::None) {
-            view.Drag(p, GetKeyState(VK_MENU) < 0);
+            if (!stroke.points.empty()) AddPoint(p);
+            else view.Drag(p, GetKeyState(VK_MENU) < 0);
             Repaint();
             if (frameDue && GetTickCount64() >= frameDue) UpdateWindow(window);
         } else if (auto hit = Hit(p); hover != hit) {
@@ -308,7 +343,7 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
         return 0;
     case WM_MOUSELEAVE: hover = Action::None; Repaint(); return 0;
     case WM_LBUTTONDBLCLK:
-        if (photo.pixels && !view.cropping && p.y < ImageHeight() && !worker.joinable()) {
+        if (photo.pixels && !view.cropping && !drawing && p.y < ImageHeight() && !worker.joinable()) {
             if (view.zoom == 1) view.Fit();
             else view.ZoomTo(1, p);
             Repaint();
@@ -321,7 +356,10 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
             pressed = Hit(p);
             SetCapture(window);
             if (pressed == Action::Timeline) Scrub(p.x);
-            if (pressed == Action::None && p.y < ImageHeight()) view.BeginDrag(p);
+            if (pressed == Action::None && p.y < ImageHeight()) {
+                if (drawing) AddPoint(p);
+                else view.BeginDrag(p);
+            }
             UpdateCursor(p);
             Repaint();
         }
@@ -329,6 +367,10 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
     case WM_LBUTTONUP:
         if (GetCapture() == window) {
             const Action action = pressed;
+            if (!stroke.points.empty()) {
+                AddPoint(p);
+                FinishMark();
+            }
             ReleaseCapture();
             if (action == Action::Timeline) Scrub(p.x);
             else if (action != Action::None && action == Hit(p)) Run(action);
@@ -337,11 +379,12 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
         return 0;
     case WM_CAPTURECHANGED:
         pressed = Action::None;
+        stroke.points.clear();
         view.EndDrag();
         Repaint();
         return 0;
     case WM_MOUSEWHEEL:
-        if (photo.pixels && !worker.joinable() && !view.cropping) {
+        if (photo.pixels && !worker.joinable() && !view.cropping && stroke.points.empty()) {
             POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
             ScreenToClient(window, &pt);
             const float factor = std::pow(1.2f, GET_WHEEL_DELTA_WPARAM(w) / float(WHEEL_DELTA));

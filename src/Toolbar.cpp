@@ -76,8 +76,22 @@ void Viewer::Layout() {
     if (view.cropping) {
         add(A::Reset, 34, L"Reset selection");
         add(A::Ratio, 121, L"Aspect ratio  ·  Hold Alt in Freeform to keep proportions", true, 118);
+        add(A::Copy, width - 230, L"Copy selection  (Ctrl+C)");
         add(A::Cancel, width - 166, fullscreen ? L"Cancel crop" : L"Cancel crop  (Esc)", true, 80);
         add(A::Apply, width - 68, L"Apply crop  (Enter)", true, 104);
+        return;
+    }
+    if (drawing) {
+        add(A::Pen, 34, L"Pen");
+        add(A::Line, 74, L"Line");
+        add(A::Arrow, 114, L"Arrow");
+        add(A::Rectangle, 154, L"Rectangle");
+        add(A::Ellipse, 194, L"Ellipse");
+        add(A::Color, 248, L"Choose color");
+        add(A::Thickness, 316, L"Line thickness", true, 84);
+        add(A::Undo, width - 192, L"Undo  (Ctrl+Z)", !history.empty());
+        add(A::Copy, width - 152, L"Copy image  (Ctrl+C)");
+        add(A::Done, width - 68, L"Finish drawing  (Enter)", true, 104);
         return;
     }
     const bool narrow = width < 760;
@@ -86,33 +100,36 @@ void Viewer::Layout() {
     add(A::Previous, narrow ? 70.f : 90.f, L"Previous photo  (←)", index > 0);
     add(A::Next, narrow ? 108.f : 202.f, L"Next photo  (→)", index + 1 < files.size());
     const bool compact = width < 840;
-    const float center = photo.gif ? (narrow ? 222.f : 320.f) : width / 2 - (compact ? 6 : 0);
+    const float saveWidth = compact ? 40.f : 128.f;
+    const float saveLeft = width - 48 - saveWidth;
+    const float center = photo.gif ? (narrow ? 222.f : 320.f) : std::min(width / 2, saveLeft - 330);
     add(A::Minus, center - 72, L"Zoom out  (−)");
     add(A::Actual, center - 20, L"Actual size  (1)", true, 62);
     add(A::Plus, center + 32, L"Zoom in  (+)");
     add(A::Fit, center + 72, L"Fit to window  (0)");
     if (photo.gif) {
         const float playWidth = compact ? 40.f : 104.f;
-        const float playLeft = width - 16 - playWidth;
+        const float playLeft = width - 16 - (photo.frameCount > 1 ? playWidth : 0.f);
         if (Paused()) {
             const float start = center + 96;
-            const float end = playLeft - 92;
+            const float end = playLeft - 136;
             add(A::FrameBack, start + 18, L"Previous frame  (,)");
             add(A::Timeline, (start + end) / 2, L"Choose frame  (← / → when focused)", true, end - start - 72);
             timeline = buttons.back().box;
             add(A::FrameForward, end - 18, L"Next frame  (.)");
         }
+        add(A::Copy, playLeft - 26, L"Copy current frame  (Ctrl+C)");
         if (photo.frameCount > 1)
             add(A::Playback, playLeft + playWidth / 2, playing ? L"Pause  (Space)" : L"Play  (Space)", true, playWidth);
         return;
     }
-    const float saveWidth = compact ? 40.f : 128.f;
-    const float end = width - 48 - saveWidth;
-    add(A::Undo, end - 144, L"Undo  (Ctrl+Z)", !history.empty());
-    add(A::Left, end - 106, L"Rotate left  (Shift+R)");
-    add(A::Right, end - 68, L"Rotate right  (R)");
-    add(A::Crop, end - 30, L"Crop  (C)");
-    add(A::Save, end + saveWidth / 2, L"Save a copy  (Ctrl+S)", Dirty(), saveWidth);
+    add(A::Undo, saveLeft - 214, L"Undo  (Ctrl+Z)", !history.empty());
+    add(A::Left, saveLeft - 176, L"Rotate left  (Shift+R)");
+    add(A::Right, saveLeft - 138, L"Rotate right  (R)");
+    add(A::Crop, saveLeft - 100, L"Crop  (C)");
+    add(A::Draw, saveLeft - 62, L"Draw  (D)");
+    add(A::Copy, saveLeft - 24, L"Copy image  (Ctrl+C)");
+    add(A::Save, saveLeft + saveWidth / 2, L"Save a copy  (Ctrl+S)", Dirty(), saveWidth);
     add(A::More, width - 32, L"Save options", Dirty(), 32);
 }
 
@@ -132,8 +149,10 @@ void Viewer::DrawBar() {
     target->FillRectangle(RectF(0, height - bar, width, height - bar + 1), Ink(0x30343A));
     if (view.cropping) {
         const RECT& r = view.selection;
-        Label(Centered(width / 2, y, 230, 36),
+        Label(Centered(width / 2 - 30, y, 200, 36),
               std::to_wstring(r.right - r.left) + L" × " + std::to_wstring(r.bottom - r.top) + L" px", light);
+    } else if (drawing) {
+        target->FillRectangle(Centered(221, y, 1, 22), Ink(0x3C4048));
     } else {
         target->FillRectangle(Centered(width < 760 ? 48.f : 62.f, y, 1, 22), Ink(0x3C4048));
         if (width >= 760 && !files.empty())
@@ -147,7 +166,8 @@ void Viewer::DrawButton(const Button& button) {
     const A a = button.action;
     auto r = button.box;
     float x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2;
-    const bool accent = !photo.pixels || a == A::Apply || a == A::Save || a == A::More || a == A::Playback;
+    const bool accent = !photo.pixels || a == A::Apply || a == A::Save || a == A::More || a == A::Playback ||
+                        a == A::Done || a == toolActions[size_t(stroke.tool)];
     const bool over = hover == a, down = over && pressed == a;
     const UINT32 color = !button.enabled ? 0x747D88 : accent ? 0x102A26 : light;
     if (accent || over) {
@@ -169,7 +189,7 @@ void Viewer::DrawButton(const Button& button) {
     };
     if (!photo.pixels) { caption(L"Open photo", 28); x -= 48; }
     if (a == A::Save && r.right - r.left > 60) { caption(L"Save a copy", 26); x -= 44; }
-    if (a == A::Apply) { caption(L"Apply", 26); x -= 25; }
+    if (a == A::Apply || a == A::Done) { caption(a == A::Apply ? L"Apply" : L"Done", 26); x -= 25; }
     if (a == A::Playback) {
         if (r.right - r.left > 60) {
             caption(playing ? L"Pause" : L"Play", 24);
@@ -193,9 +213,15 @@ void Viewer::DrawButton(const Button& button) {
               std::to_wstring(photo.frameNumber) + L" / " + std::to_wstring(photo.frameCount), light);
         return;
     }
-    if (a == A::Ratio) {
+    if (a == A::Color) {
+        target->FillEllipse(Ellipse({x, y}, 10, 10), Ink(stroke.color));
+        target->DrawEllipse(Ellipse({x, y}, 10, 10), Ink(light), 1);
+        return;
+    }
+    if (a == A::Ratio || a == A::Thickness) {
         target->DrawRoundedRectangle(RoundedRect(r, 7, 7), Ink(0x464C56));
-        Label({r.left, r.top - 1, r.right - 21, r.bottom - 1}, ratios[ratioIndex].name, color, true);
+        Label({r.left, r.top - 1, r.right - 21, r.bottom - 1},
+              a == A::Ratio ? ratios[ratioIndex].name : std::to_wstring(int(stroke.thickness)) + L" px", color, true);
         x = r.right - 17;
     }
     if (a == A::Cancel) { caption(L"Cancel", 0); return; }
@@ -255,14 +281,31 @@ void Viewer::DrawButton(const Button& button) {
         line(-5, -9, -5, 5); line(-5, 5, 9, 5);
         line(-9, -5, 5, -5); line(5, -5, 5, 9);
         break;
+    case A::Draw: case A::Pen:
+        line(-8, 8, -7, 3); line(-7, 3, 4, -8); line(4, -8, 8, -4);
+        line(8, -4, -3, 7); line(-3, 7, -8, 8); line(1, -5, 5, -1);
+        break;
+    case A::Line: case A::Arrow:
+        line(-7, 7, 7, -7);
+        if (a == A::Arrow) { line(-1, -7, 7, -7); line(7, -7, 7, 1); }
+        break;
+    case A::Rectangle: target->DrawRectangle(Centered(x, y, 16, 12), pen, 1.7f); break;
+    case A::Ellipse: target->DrawEllipse(Ellipse({x, y}, 8, 6), pen, 1.7f); break;
+    case A::Copy:
+        if (copied) { Ink(mint); line(-6, 0, -2, 4); line(-2, 4, 6, -5); }
+        else {
+            target->DrawRoundedRectangle(RoundedRect(Centered(x + 2, y + 2, 11, 13), 2, 2), pen, 1.7f);
+            line(-8, 4, -8, -8); line(-8, -8, 3, -8);
+        }
+        break;
     case A::Save:
         line(-7, -7, 3, -7); line(3, -7, 7, -3); line(7, -3, 7, 7);
         line(7, 7, -7, 7); line(-7, 7, -7, -7); line(-3, -7, -3, -2);
         line(-3, -2, 2, -2); line(2, -2, 2, -7);
         line(-3, 7, -3, 2); line(-3, 2, 3, 2); line(3, 2, 3, 7);
         break;
-    case A::More: case A::Ratio: line(-4, -2, 0, 2); line(0, 2, 4, -2); break;
-    case A::Apply: line(-6, 0, -2, 4); line(-2, 4, 6, -5); break;
+    case A::More: case A::Ratio: case A::Thickness: line(-4, -2, 0, 2); line(0, 2, 4, -2); break;
+    case A::Apply: case A::Done: line(-6, 0, -2, 4); line(-2, 4, 6, -5); break;
     default: break;
     }
 }
