@@ -1,7 +1,6 @@
 # Issues
 
 ## Open
-I-009 - Open - Drawing tools and copying edited images
 
 ## Closed
 I-001 - Closed - Windows photo viewer and basic editing
@@ -12,3 +11,4 @@ I-005 - Closed - Faster photo opening
 I-006 - Closed - GitHub release workflow
 I-007 - Closed - Manual releases from GitHub Actions
 I-008 - Closed - Fullscreen fit and GIF playback controls
+I-009 - Closed - Drawing tools and copying edited images
