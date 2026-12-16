@@ -1,6 +1,7 @@
 # Issues
 
 ## Open
+I-007 - In progress - Manual releases from GitHub Actions
 
 ## Closed
 I-001 - Closed - Windows photo viewer and basic editing

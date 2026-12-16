@@ -1,26 +1,49 @@
 name: Build and release BPTView
 
 on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 1.0.0)'
+        type: string
+        required: true
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
 
 jobs:
   release:
-    if: github.event.created
+    if: github.event_name == 'workflow_dispatch' || github.event.created
     runs-on: windows-2022
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Build Windows x64 executable
-        run: .\build.bat ($env:GITHUB_REF_NAME.Substring(1))
+        env:
+          VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          $version = $env:VERSION.Trim() -replace '^v', ''
+          if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw 'Enter a version like 1.0.0.'
+          }
+          $tag = "v$version"
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and (git tag -l $tag)) {
+            throw "Tag $tag already exists. Choose a new version."
+          }
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+          .\build.bat $version
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME bin/BPTView.exe --verify-tag --generate-notes -t "BPTView $env:GITHUB_REF_NAME"
+          $source = @('--verify-tag')
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            $source = @('--target', $env:GITHUB_SHA)
+          }
+          gh release create $env:RELEASE_TAG bin/BPTView.exe @source --generate-notes -t "BPTView $env:RELEASE_TAG"
