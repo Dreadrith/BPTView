@@ -15,7 +15,7 @@ using Box = D2D1_RECT_F;
 
 enum class Action {
     None, Open, Previous, Next, Minus, Actual, Plus, Fit, Undo, Left, Right, Crop,
-    Save, More, Reset, Ratio, Cancel, Apply, Playback
+    Save, More, Reset, Ratio, Cancel, Apply, Playback, FrameBack, FrameForward, Timeline
 };
 
 struct Button {
@@ -36,7 +36,8 @@ private:
     static constexpr float bar = 60;
     bool fullscreen = false;
     WINDOWPLACEMENT placement{};
-    bool ShowBar() const { return !fullscreen || view.cropping; }
+    bool Paused() const { return photo.gif && photo.frameCount > 1 && !playing; }
+    bool ShowBar() const { return !fullscreen || view.cropping || Paused(); }
     float ImageHeight() const { return height - (ShowBar() ? bar : 0.f); }
     void ToggleFullscreen();
     static constexpr UINT fileReady = WM_APP + 1;
@@ -62,6 +63,9 @@ private:
     void ScheduleFrame();
     void NextFrame();
     void UploadFrame();
+    Box timeline{};
+    void SelectFrame(UINT number);
+    void Scrub(float x);
     std::wstring path;
     std::vector<std::wstring> files;
     std::future<std::vector<std::wstring>> pendingFolder;

@@ -80,19 +80,30 @@ void Viewer::Layout() {
         add(A::Apply, width - 68, L"Apply crop  (Enter)", true, 104);
         return;
     }
-    add(A::Open, 34, L"Open photo  (Ctrl+O)");
+    const bool narrow = width < 760;
+    add(A::Open, narrow ? 26.f : 34.f, L"Open photo  (Ctrl+O)");
     if (!photo.pixels) return;
-    add(A::Previous, 90, L"Previous photo  (←)", index > 0);
-    add(A::Next, 202, L"Next photo  (→)", index + 1 < files.size());
+    add(A::Previous, narrow ? 70.f : 90.f, L"Previous photo  (←)", index > 0);
+    add(A::Next, narrow ? 108.f : 202.f, L"Next photo  (→)", index + 1 < files.size());
     const bool compact = width < 840;
-    const float center = width / 2 - (compact ? 6 : 0);
+    const float center = photo.gif ? (narrow ? 222.f : 320.f) : width / 2 - (compact ? 6 : 0);
     add(A::Minus, center - 72, L"Zoom out  (−)");
     add(A::Actual, center - 20, L"Actual size  (1)", true, 62);
     add(A::Plus, center + 32, L"Zoom in  (+)");
     add(A::Fit, center + 72, L"Fit to window  (0)");
     if (photo.gif) {
-        if (photo.multipleFrames)
-            add(A::Playback, width - 68, playing ? L"Pause  (Space)" : L"Play  (Space)", true, 104);
+        const float playWidth = compact ? 40.f : 104.f;
+        const float playLeft = width - 16 - playWidth;
+        if (Paused()) {
+            const float start = center + 96;
+            const float end = playLeft - 92;
+            add(A::FrameBack, start + 18, L"Previous frame  (,)");
+            add(A::Timeline, (start + end) / 2, L"Choose frame  (← / → when focused)", true, end - start - 72);
+            timeline = buttons.back().box;
+            add(A::FrameForward, end - 18, L"Next frame  (.)");
+        }
+        if (photo.frameCount > 1)
+            add(A::Playback, playLeft + playWidth / 2, playing ? L"Pause  (Space)" : L"Play  (Space)", true, playWidth);
         return;
     }
     const float saveWidth = compact ? 40.f : 128.f;
@@ -124,8 +135,8 @@ void Viewer::DrawBar() {
         Label(Centered(width / 2, y, 230, 36),
               std::to_wstring(r.right - r.left) + L" × " + std::to_wstring(r.bottom - r.top) + L" px", light);
     } else {
-        target->FillRectangle(Centered(62, y, 1, 22), Ink(0x3C4048));
-        if (!files.empty())
+        target->FillRectangle(Centered(width < 760 ? 48.f : 62.f, y, 1, 22), Ink(0x3C4048));
+        if (width >= 760 && !files.empty())
             Label(Centered(146, y, 82, 36), std::to_wstring(index + 1) + L" / " + std::to_wstring(files.size()),
                   0xC1C7D1);
     }
@@ -160,8 +171,10 @@ void Viewer::DrawButton(const Button& button) {
     if (a == A::Save && r.right - r.left > 60) { caption(L"Save a copy", 26); x -= 44; }
     if (a == A::Apply) { caption(L"Apply", 26); x -= 25; }
     if (a == A::Playback) {
-        caption(playing ? L"Pause" : L"Play", 24);
-        x -= 24;
+        if (r.right - r.left > 60) {
+            caption(playing ? L"Pause" : L"Play", 24);
+            x -= 24;
+        }
         if (playing) {
             target->FillRectangle(Centered(x - 3, y, 3, 13), Ink(color));
             target->FillRectangle(Centered(x + 3, y, 3, 13), brush.Get());
@@ -169,6 +182,15 @@ void Viewer::DrawButton(const Button& button) {
             for (int i = 0; i < 11; ++i)
                 target->FillRectangle(Centered(x - 4 + i, y, 1, 13.f - i * 1.2f), Ink(color));
         }
+        return;
+    }
+    if (a == A::Timeline) {
+        const float thumb = r.left + 6 + (r.right - r.left - 12) * (photo.frameNumber - 1) / (photo.frameCount - 1);
+        target->FillRectangle(RectF(r.left + 6, y - 2, r.right - 6, y + 2), Ink(0x616B79));
+        target->FillRectangle(RectF(r.left + 6, y - 2, thumb, y + 2), Ink(mint));
+        target->FillEllipse(Ellipse({thumb, y}, 6, 6), Ink(mint));
+        Label(Centered(r.right + 82, y, 92, 36),
+              std::to_wstring(photo.frameNumber) + L" / " + std::to_wstring(photo.frameCount), light);
         return;
     }
     if (a == A::Ratio) {
@@ -196,9 +218,10 @@ void Viewer::DrawButton(const Button& button) {
         line(-1, -5, 7, -5); line(7, -5, 7, -2); line(-9, 6, 6, 6);
         line(-9, 6, -6, -2); line(-6, -2, 9, -2); line(9, -2, 6, 6);
         break;
-    case A::Next: case A::Previous: {
-        float d = a == A::Next ? 3.f : -3.f;
+    case A::Next: case A::Previous: case A::FrameBack: case A::FrameForward: {
+        float d = a == A::Next || a == A::FrameForward ? 3.f : -3.f;
         line(-d, -6, d, 0); line(d, 0, -d, 6);
+        if (a == A::FrameBack || a == A::FrameForward) line(2*d, -6, 2*d, 6);
         break;
     }
     case A::Minus: case A::Plus:

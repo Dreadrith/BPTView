@@ -95,7 +95,7 @@ void Viewer::ContinueTo(std::wstring destination) {
 
 void Viewer::Save(bool replace) {
     if (replace) {
-        if (photo.multipleFrames || !CanSavePhoto(path)) return;
+        if (photo.frameCount > 1 || !CanSavePhoto(path)) return;
         const auto question = std::wstring(L"Replace “") + PathFindFileNameW(path.c_str()) +
             L"” with the edited photo?\n\nThis removes the original image and its metadata. "
             L"JPEG photos are recompressed.";
@@ -151,13 +151,13 @@ void Viewer::FinishFile() {
         if (!job.saving) {
             bitmap.Reset();
             photo = std::move(job.photo);
-            playing = photo.gif && photo.multipleFrames;
+            playing = photo.gif && photo.frameCount > 1;
             UINT w, h;
             photo.pixels->GetSize(&w, &h);
             edit = {{0, 0, LONG(w), LONG(h)}, photo.turns};
             view.SetEdit(edit);
         } else {
-            photo.multipleFrames = false;
+            photo.frameCount = 1;
         }
         saved = edit;
         history.clear();

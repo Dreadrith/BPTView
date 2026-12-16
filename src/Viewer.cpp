@@ -55,17 +55,30 @@ void Viewer::NextFrame() {
     if (GetTickCount64() >= frameDue) {
         if (AdvanceGif(photo) != S_OK) {
             playing = false;
-            photo.delayMs = 0;
-            Layout();
-        } else {
-            UploadFrame();
-            // Schedule from the previous deadline to avoid accumulating timer jitter.
-            frameDue += photo.delayMs;
-            if (frameDue < GetTickCount64()) frameDue = 0;
+            Refresh();
+            return;
         }
+        UploadFrame();
+        // Schedule from the previous deadline to avoid accumulating timer jitter.
+        frameDue += photo.delayMs;
+        if (frameDue < GetTickCount64()) frameDue = 0;
         Repaint();
     }
     ScheduleFrame();
+}
+
+void Viewer::SelectFrame(UINT number) {
+    if (number == photo.frameNumber) return;
+    const HRESULT result = SeekGif(photo, number);
+    UploadFrame();
+    Repaint();
+    if (FAILED(result))
+        MessageBoxW(window, L"Couldn’t display that GIF frame.", L"BPTView", MB_ICONERROR);
+}
+
+void Viewer::Scrub(float x) {
+    const float t = std::clamp((x - timeline.left - 6) / (timeline.right - timeline.left - 12), 0.f, 1.f);
+    SelectFrame(1 + UINT(std::round(t * (photo.frameCount - 1))));
 }
 
 void Viewer::ToggleFullscreen() {
@@ -77,6 +90,7 @@ void Viewer::ToggleFullscreen() {
         if (!GetWindowPlacement(window, &placement) ||
             !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) return;
         fullscreen = true;
+        view.Fit();
         SetWindowLongPtrW(window, GWL_STYLE, style & ~LONG_PTR(WS_OVERLAPPEDWINDOW));
         const RECT& r = monitor.rcMonitor;
         SetWindowPos(window, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
@@ -104,7 +118,7 @@ void Viewer::SaveMenu() {
     ClientToScreen(window, &anchor);
     HMENU menu = CreatePopupMenu();
     AppendMenuW(menu, MF_STRING, 1, L"Save a copy…\tCtrl+S");
-    if (!photo.multipleFrames && CanSavePhoto(path))
+    if (photo.frameCount == 1 && CanSavePhoto(path))
         AppendMenuW(menu, MF_STRING, 2, L"Replace original…");
     UINT choice = TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD,
                                  anchor.x, anchor.y, 0, window, nullptr);
@@ -130,9 +144,15 @@ void Viewer::Run(Action action) {
     case Action::Actual: view.ZoomTo(1, center); break;
     case Action::Fit: view.Fit(); break;
     case Action::Playback:
+        if (!playing && photo.frameNumber == photo.frameCount) SelectFrame(1);
         playing = !playing;
-        ScheduleFrame();
-        Layout();
+        Refresh();
+        break;
+    case Action::FrameBack:
+        SelectFrame(photo.frameNumber == 1 ? photo.frameCount : photo.frameNumber - 1);
+        break;
+    case Action::FrameForward:
+        SelectFrame(photo.frameNumber == photo.frameCount ? 1 : photo.frameNumber + 1);
         break;
     case Action::Left: Change({edit.crop, (edit.turns + 3) % 4}); break;
     case Action::Right: Change({edit.crop, (edit.turns + 1) % 4}); break;
@@ -177,8 +197,8 @@ void Viewer::Key(UINT key) {
         return;
     }
     if (key == VK_RETURN || key == VK_SPACE) {
-        if (focus != Action::None) Run(focus);
-        else if (key == VK_SPACE && photo.gif) Run(Action::Playback);
+        if (key == VK_SPACE && photo.gif) Run(Action::Playback);
+        else if (focus != Action::None) Run(focus);
         else if (view.cropping) Run(Action::Apply);
         else if (!photo.pixels) Run(Action::Open);
         return;
@@ -191,8 +211,10 @@ void Viewer::Key(UINT key) {
     case 'O': if (control) Run(Action::Open); break;
     case 'S': if (control) Run(Action::Save); break;
     case 'Z': if (control) Run(Action::Undo); break;
-    case VK_LEFT: Run(Action::Previous); break;
-    case VK_RIGHT: Run(Action::Next); break;
+    case VK_LEFT: Run(focus == Action::Timeline ? Action::FrameBack : Action::Previous); break;
+    case VK_RIGHT: Run(focus == Action::Timeline ? Action::FrameForward : Action::Next); break;
+    case VK_OEM_COMMA: Run(Action::FrameBack); break;
+    case VK_OEM_PERIOD: Run(Action::FrameForward); break;
     case VK_ADD: case VK_OEM_PLUS: Run(Action::Plus); break;
     case VK_SUBTRACT: case VK_OEM_MINUS: Run(Action::Minus); break;
     case '1': case VK_NUMPAD1: Run(Action::Actual); break;
@@ -248,7 +270,12 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
     case WM_TIMER:
         if (w == gifTimer) NextFrame();
         return 0;
+    case WM_MOVING:
+        if (frameDue && GetTickCount64() >= frameDue) NextFrame();
+        break;
     case WM_PAINT: {
+        // Drag repaints take priority over WM_TIMER in the Windows message queue.
+        if (frameDue && GetTickCount64() >= frameDue) NextFrame();
         PAINTSTRUCT paint;
         BeginPaint(window, &paint);
         Paint();
@@ -266,9 +293,12 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
         }
         break;
     case WM_MOUSEMOVE:
-        if (GetCapture() == window && pressed == Action::None) {
+        if (pressed == Action::Timeline) {
+            Scrub(p.x);
+        } else if (GetCapture() == window && pressed == Action::None) {
             view.Drag(p, GetKeyState(VK_MENU) < 0);
             Repaint();
+            if (frameDue && GetTickCount64() >= frameDue) UpdateWindow(window);
         } else if (auto hit = Hit(p); hover != hit) {
             hover = hit;
             TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, window, 0};
@@ -290,6 +320,7 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
             focus = Action::None;
             pressed = Hit(p);
             SetCapture(window);
+            if (pressed == Action::Timeline) Scrub(p.x);
             if (pressed == Action::None && p.y < ImageHeight()) view.BeginDrag(p);
             UpdateCursor(p);
             Repaint();
@@ -299,7 +330,8 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
         if (GetCapture() == window) {
             const Action action = pressed;
             ReleaseCapture();
-            if (action != Action::None && action == Hit(p)) Run(action);
+            if (action == Action::Timeline) Scrub(p.x);
+            else if (action != Action::None && action == Hit(p)) Run(action);
             UpdateCursor(p);
         }
         return 0;

@@ -101,8 +101,7 @@ HRESULT LoadPhoto(const std::wstring& path, Photo& photo) {
     GUID format;
     RETURN_IF_FAILED(decoder->GetContainerFormat(&format));
     if (format == GUID_ContainerFormatGif) return LoadGif(factory.Get(), path, photo);
-    UINT count;
-    RETURN_IF_FAILED(decoder->GetFrameCount(&count));
+    RETURN_IF_FAILED(decoder->GetFrameCount(&photo.frameCount));
     ComPtr<IWICBitmapFrameDecode> frame;
     RETURN_IF_FAILED(decoder->GetFrame(0, &frame));
 
@@ -122,7 +121,6 @@ HRESULT LoadPhoto(const std::wstring& path, Photo& photo) {
     RETURN_IF_FAILED(factory->CreateBitmapFromSource(converted.Get(), WICBitmapCacheOnLoad, &pixels));
     RETURN_IF_FAILED(pixels->SetResolution(96, 96));
     photo.pixels = std::move(pixels);
-    photo.multipleFrames = count > 1;
     return S_OK;
 }
 

@@ -1,6 +1,8 @@
 # Issues
 
 ## Open
+I-008 - Open - Fullscreen fit and GIF playback controls
+I-009 - Open - Drawing tools and copying edited images
 
 ## Closed
 I-001 - Closed - Windows photo viewer and basic editing

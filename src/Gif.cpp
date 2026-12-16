@@ -10,7 +10,7 @@ using Microsoft::WRL::ComPtr;
 
 struct Gif {
     ComPtr<IWICBitmapDecoder> decoder;
-    UINT width = 0, height = 0, count = 0, next = 0;
+    UINT width = 0, height = 0;
     UINT repeats = 0, completed = 0;
     UINT disposal = 0, background = 0, clearColor = 0;
     WICRect previous{};
@@ -63,12 +63,12 @@ HRESULT LoadGif(IWICImagingFactory* factory, const std::wstring& path, Photo& ph
     auto& gif = *photo.gif;
     RETURN_IF_FAILED(factory->CreateDecoderFromStream(stream.Get(), nullptr,
                                                       WICDecodeMetadataCacheOnDemand, &gif.decoder));
-    RETURN_IF_FAILED(gif.decoder->GetFrameCount(&gif.count));
+    RETURN_IF_FAILED(gif.decoder->GetFrameCount(&photo.frameCount));
     ComPtr<IWICMetadataQueryReader> metadata;
     RETURN_IF_FAILED(gif.decoder->GetMetadataQueryReader(&metadata));
     gif.width = Number(metadata.Get(), L"/logscrdesc/Width");
     gif.height = Number(metadata.Get(), L"/logscrdesc/Height");
-    if (!gif.count || !gif.width || !gif.height || gif.width > UINT_MAX / 4 / gif.height)
+    if (!photo.frameCount || !gif.width || !gif.height || gif.width > UINT_MAX / 4 / gif.height)
         return WINCODEC_ERR_BADIMAGE;
     gif.repeats = RepeatCount(metadata.Get());
     ComPtr<IWICPalette> palette;
@@ -79,27 +79,17 @@ HRESULT LoadGif(IWICImagingFactory* factory, const std::wstring& path, Photo& ph
         SUCCEEDED(factory->CreatePalette(&palette)) && SUCCEEDED(gif.decoder->CopyPalette(palette.Get())) &&
         SUCCEEDED(palette->GetColors(ARRAYSIZE(colors), colors, &count)) && index < count)
         gif.background = colors[index] | 0xFF000000;
-    photo.multipleFrames = gif.count > 1;
     RETURN_IF_FAILED(factory->CreateBitmap(gif.width, gif.height, GUID_WICPixelFormat32bppPBGRA,
                                           WICBitmapCacheOnLoad, &photo.pixels));
     RETURN_IF_FAILED(AdvanceGif(photo));
-    if (!photo.multipleFrames) gif = {};
+    if (photo.frameCount == 1) gif = {};
     return S_OK;
 }
 
-HRESULT AdvanceGif(Photo& photo) {
+static HRESULT RenderFrame(Photo& photo, UINT index) {
     auto& gif = *photo.gif;
-    if (gif.next == gif.count) {
-        gif.next = 0;
-        if (gif.completed == gif.repeats) {
-            gif.completed = 0;
-            return S_FALSE; // Keep the final frame visible until replay.
-        }
-        ++gif.completed;
-    }
-
     ComPtr<IWICBitmapFrameDecode> frame;
-    RETURN_IF_FAILED(gif.decoder->GetFrame(gif.next, &frame));
+    RETURN_IF_FAILED(gif.decoder->GetFrame(index, &frame));
     ComPtr<IWICMetadataQueryReader> metadata;
     RETURN_IF_FAILED(frame->GetMetadataQueryReader(&metadata));
     const UINT left = Number(metadata.Get(), L"/imgdesc/Left");
@@ -123,7 +113,7 @@ HRESULT AdvanceGif(Photo& photo) {
 
     // GIF frames can be patches. Dispose of the previous patch before compositing this one.
     const auto& r = gif.previous;
-    if (gif.next == 0) {
+    if (index == 0) {
         for (UINT y = 0; y < gif.height; ++y) std::fill_n(row(y), gif.width, background);
     } else if (gif.disposal == 2 || gif.disposal == 3) {
         for (int y = 0; y < r.Height; ++y) {
@@ -146,6 +136,22 @@ HRESULT AdvanceGif(Photo& photo) {
     }
     const UINT delay = Number(metadata.Get(), L"/grctlext/Delay");
     photo.delayMs = delay < 2 ? 100 : delay * 10;
-    ++gif.next;
+    photo.frameNumber = index + 1;
+    return S_OK;
+}
+
+HRESULT AdvanceGif(Photo& photo) {
+    if (photo.frameNumber < photo.frameCount) return RenderFrame(photo, photo.frameNumber);
+    auto& gif = *photo.gif;
+    if (gif.completed == gif.repeats) return S_FALSE;
+    ++gif.completed;
+    return RenderFrame(photo, 0);
+}
+
+HRESULT SeekGif(Photo& photo, UINT number) {
+    // Earlier frames depend on the patches and disposals leading up to them.
+    photo.gif->completed = 0;
+    if (number < photo.frameNumber) RETURN_IF_FAILED(RenderFrame(photo, 0));
+    while (photo.frameNumber < number) RETURN_IF_FAILED(RenderFrame(photo, photo.frameNumber));
     return S_OK;
 }
