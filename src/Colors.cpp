@@ -29,14 +29,54 @@ RECT Chip(HWND dlg, int i) {
 
 UINT32 Swatch(int i) { return i < 20 ? palette[i] : recent[i-20]; }
 
-// Hue runs in six sectors from red through yellow, green, cyan, blue and magenta.
-UINT32 RGBFromHSV(float h, float s, float v) {
-    auto channel = [&](float offset) {
-        const float k = std::fmod(h + offset, 6.f);
-        return UINT(255 * v * (1 - s * std::clamp(std::min(k, 4-k), 0.f, 1.f)) + .5f);
-    };
-    return (channel(5) << 16) | (channel(3) << 8) | channel(1);
-}
+// The whole saturation/brightness field shares the same three hue coefficients.
+struct Hue {
+    float red, green, blue;
+
+    explicit Hue(float h) {
+        auto channel = [h](float offset) {
+            const float k = std::fmod(h + offset, 6.f);
+            return std::clamp(std::min(k, 4-k), 0.f, 1.f);
+        };
+        red = channel(5);
+        green = channel(3);
+        blue = channel(1);
+    }
+
+    UINT32 Color(float saturation, float value) const {
+        auto channel = [&](float k) { return UINT(255 * value * (1 - saturation * k) + .5f); };
+        return (channel(red) << 16) | (channel(green) << 8) | channel(blue);
+    }
+};
+
+struct Gradient {
+    std::vector<UINT32> pixels;
+    int width = 0, height = 0;
+    std::optional<float> hue;
+
+    void Draw(HDC dc, RECT area, std::optional<float> selectedHue = {}) {
+        const int w = area.right - area.left, h = area.bottom - area.top;
+        if (w != width || h != height || hue != selectedHue) {
+            width = w;
+            height = h;
+            hue = selectedHue;
+            pixels.resize(w * h);
+            const Hue field(hue.value_or(0));
+            for (int y = 0; y < h; ++y) {
+                const float t = float(y) / (h - 1);
+                auto row = pixels.data() + y * w;
+                if (hue) {
+                    for (int x = 0; x < w; ++x) row[x] = field.Color(float(x) / (w - 1), 1 - t);
+                } else {
+                    std::fill_n(row, w, Hue(6 * t).Color(1, 1));
+                }
+            }
+        }
+        BITMAPINFO info{};
+        info.bmiHeader = {sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB};
+        SetDIBitsToDevice(dc, area.left, area.top, w, h, 0, 0, 0, h, pixels.data(), &info, DIB_RGB_COLORS);
+    }
+};
 
 struct Picker {
     POINT anchor;
@@ -44,7 +84,13 @@ struct Picker {
     UINT32 color = 0;
     float hue = 0, saturation = 0, value = 0;
     RECT field{}, strip{};
-    bool draggingHue = false;
+    Gradient spectrum, rainbow;
+    bool draggingHue = false, updatingHex = false;
+
+    void Layout(HWND dlg) {
+        field = Box(dlg, 8, 8, 130, 71);
+        strip = Box(dlg, 145, 8, 11, 71);
+    }
 
     void Select(UINT32 rgb) {
         color = rgb;
@@ -57,10 +103,13 @@ struct Picker {
         if (hue < 0) hue += 6;
     }
 
-    void Preview(HWND dlg) const {
+    void Preview(HWND dlg) {
         wchar_t hex[8];
         swprintf_s(hex, L"#%06X", color);
+        updatingHex = true;
         SetDlgItemTextW(dlg, IDC_HEX, hex);
+        updatingHex = false;
+        EnableWindow(GetDlgItem(dlg, IDOK), TRUE);
         InvalidateRect(dlg, nullptr, FALSE);
     }
 
@@ -71,40 +120,37 @@ struct Picker {
             saturation = fraction(p.x, field.left, field.right);
             value = 1 - fraction(p.y, field.top, field.bottom);
         }
-        color = RGBFromHSV(hue, saturation, value);
-        Preview(dlg);
+        const auto rgb = Hue(hue).Color(saturation, value);
+        if (rgb != color || !IsWindowEnabled(GetDlgItem(dlg, IDOK))) {
+            color = rgb;
+            Preview(dlg);
+        } else {
+            // Black and gray can keep the same hex value while the selector moves.
+            InvalidateRect(dlg, nullptr, FALSE);
+        }
     }
 
-    void Paint(HWND dlg, HDC dc) const {
+    void Paint(HWND dlg, HDC window) {
         RECT bounds;
         GetClientRect(dlg, &bounds);
+        // Present the background, gradients and selection markers together.
+        HDC dc = CreateCompatibleDC(window);
+        HBITMAP buffer = CreateCompatibleBitmap(window, bounds.right, bounds.bottom);
+        auto previous = SelectObject(dc, buffer);
         auto brush = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
         SetDCBrushColor(dc, background);
         FillRect(dc, &bounds, brush);
-        auto gradient = [&](RECT r, bool rainbow) {
-            const int w = rainbow ? 1 : 256, h = 160;
-            std::vector<UINT32> pixels(w * h);
-            for (int y = 0; y < h; ++y) {
-                const float t = float(y) / (h - 1);
-                for (int x = 0; x < w; ++x)
-                    pixels[y*w+x] = rainbow ? RGBFromHSV(t*6, 1, 1) : RGBFromHSV(hue, x/255.f, 1-t);
-            }
-            BITMAPINFO info{};
-            info.bmiHeader = {sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB};
-            StretchDIBits(dc, r.left, r.top, r.right-r.left, r.bottom-r.top,
-                          0, 0, w, h, pixels.data(), &info, DIB_RGB_COLORS, SRCCOPY);
-        };
-        gradient(field, false);
-        gradient(strip, true);
+        spectrum.Draw(dc, field, hue);
+        rainbow.Draw(dc, strip);
         auto frame = [&](RECT r) {
             InflateRect(&r, 2, 2);
             FrameRect(dc, &r, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
             InflateRect(&r, -1, -1);
             FrameRect(dc, &r, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
         };
-        const LONG x = field.left + LONG(saturation * (field.right-field.left-1));
-        const LONG y = field.top + LONG((1-value) * (field.bottom-field.top-1));
-        const LONG bar = strip.top + LONG(hue/6 * (strip.bottom-strip.top-1));
+        const LONG x = field.left + std::lround(saturation * (field.right-field.left-1));
+        const LONG y = field.top + std::lround((1-value) * (field.bottom-field.top-1));
+        const LONG bar = strip.top + std::lround(hue/6 * (strip.bottom-strip.top-1));
         const LONG radius = (strip.right-strip.left)/4;
         frame({x-radius, y-radius, x+radius, y+radius});
         frame({strip.left-1, bar-1, strip.right+1, bar+2});
@@ -115,6 +161,10 @@ struct Picker {
         };
         for (int i = 0; i < 20 + int(recent.size()); ++i) sample(Chip(dlg, i), Swatch(i));
         sample(Box(dlg, 9, 139, 15, 12), color);
+        BitBlt(window, 0, 0, bounds.right, bounds.bottom, dc, 0, 0, SRCCOPY);
+        SelectObject(dc, previous);
+        DeleteObject(buffer);
+        DeleteDC(dc);
     }
 };
 
@@ -123,8 +173,6 @@ INT_PTR CALLBACK ColorDialog(HWND dlg, UINT msg, WPARAM w, LPARAM l) {
     if (msg == WM_INITDIALOG) {
         picker = reinterpret_cast<Picker*>(l);
         SetWindowLongPtrW(dlg, DWLP_USER, l);
-        picker->field = Box(dlg, 8, 8, 130, 71);
-        picker->strip = Box(dlg, 145, 8, 11, 71);
         RECT r;
         GetWindowRect(dlg, &r);
         MONITORINFO monitor{sizeof(monitor)};
@@ -133,6 +181,7 @@ INT_PTR CALLBACK ColorDialog(HWND dlg, UINT msg, WPARAM w, LPARAM l) {
         const LONG width = r.right-r.left, height = r.bottom-r.top;
         SetWindowPos(dlg, nullptr, std::clamp(picker->anchor.x-width/2, area.left, area.right-width),
                      std::max(area.top, picker->anchor.y-height), 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+        picker->Layout(dlg);
         if (!picker->allowNone) ShowWindow(GetDlgItem(dlg, IDC_NOFILL), SW_HIDE);
         SendDlgItemMessageW(dlg, IDC_HEX, EM_SETLIMITTEXT, 7, 0);
         picker->Preview(dlg);
@@ -141,8 +190,12 @@ INT_PTR CALLBACK ColorDialog(HWND dlg, UINT msg, WPARAM w, LPARAM l) {
     if (!picker) return FALSE;
     const POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
     switch (msg) {
+    case WM_SIZE:
+        picker->Layout(dlg);
+        return FALSE;
     case WM_COMMAND:
         if (LOWORD(w) == IDC_HEX && HIWORD(w) == EN_CHANGE) {
+            if (picker->updatingHex) return TRUE;
             wchar_t input[8];
             GetDlgItemTextW(dlg, IDC_HEX, input, ARRAYSIZE(input));
             const auto hex = input + (input[0] == L'#');
