@@ -1,7 +1,6 @@
 # Issues
 
 ## Open
-I-012 - Open - Color picker flicker and patchy gradients
 
 ## Closed
 I-001 - Closed - Windows photo viewer and basic editing
@@ -15,3 +14,4 @@ I-008 - Closed - Fullscreen fit and GIF playback controls
 I-009 - Closed - Drawing tools and copying edited images
 I-010 - Closed - Smooth zoom with the right mouse button
 I-011 - Closed - Redo, text, color selection and shape fills
+I-012 - Closed - Color picker flicker and patchy gradients
