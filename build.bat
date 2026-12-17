@@ -18,5 +18,5 @@ rc /nologo /i src /d BPTVIEW_VERSION=%BPTVIEW_VERSION:.=,%,0 /d BPTVIEW_VERSION_
 cl /nologo /std:c++17 /utf-8 /EHsc /W4 /O2 /MT /GL /MP /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_WIN32_WINNT=0x0A00 ^
     /Foobj\ /Febin\BPTView.exe src\*.cpp obj\BPTView.res ^
     /link /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF /MANIFEST:EMBED /MANIFESTINPUT:src\BPTView.manifest ^
-    d2d1.lib dwrite.lib dwmapi.lib windowscodecs.lib ole32.lib oleaut32.lib uuid.lib user32.lib shell32.lib shlwapi.lib comctl32.lib comdlg32.lib
+    d2d1.lib dwrite.lib dwmapi.lib windowscodecs.lib ole32.lib oleaut32.lib uuid.lib user32.lib shell32.lib shlwapi.lib comctl32.lib gdi32.lib
 exit /b %errorlevel%

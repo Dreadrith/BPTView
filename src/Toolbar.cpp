@@ -82,17 +82,23 @@ void Viewer::Layout() {
         return;
     }
     if (drawing) {
+        const bool shape = stroke.tool == Tool::Rectangle || stroke.tool == Tool::Ellipse;
+        const bool font = stroke.tool == Tool::Text;
+        const float doneWidth = width < 720 ? 40.f : 104.f;
+        const float end = width - 16 - doneWidth;
         add(A::Pen, 34, L"Pen");
         add(A::Line, 74, L"Line");
         add(A::Arrow, 114, L"Arrow");
         add(A::Rectangle, 154, L"Rectangle");
         add(A::Ellipse, 194, L"Ellipse");
-        add(A::Color, 248, L"Choose color");
-        add(A::Thickness, 316, L"Line thickness", true, 84);
-        add(A::Undo, width - 232, L"Undo  (Ctrl+Z)", !history.empty());
-        add(A::Redo, width - 192, L"Redo  (Ctrl+Y)", !redo.empty());
-        add(A::Copy, width - 152, L"Copy image  (Ctrl+C)");
-        add(A::Done, width - 68, L"Finish drawing  (Enter)", true, 104);
+        add(A::Text, 234, L"Text  ·  Click to type, Enter to finish, Esc to cancel");
+        add(A::Color, 288, shape ? L"Outline color" : font ? L"Text color" : L"Line color");
+        if (shape) add(A::Fill, 328, L"Fill color or no fill");
+        add(A::Thickness, shape ? 396.f : 356.f, font ? L"Text size" : L"Line thickness", true, 84);
+        add(A::Undo, end - 112, L"Undo  (Ctrl+Z)", !history.empty() || !draft.empty());
+        add(A::Redo, end - 72, L"Redo  (Ctrl+Y)", !redo.empty() && draft.empty());
+        add(A::Copy, end - 32, L"Copy image  (Ctrl+C)");
+        add(A::Done, end + doneWidth / 2, L"Finish drawing  (Enter)", true, doneWidth);
         return;
     }
     const bool narrow = width < 780;
@@ -157,7 +163,7 @@ void Viewer::DrawBar() {
         Label(Centered(width / 2 - 30, y, 200, 36),
               std::to_wstring(r.right - r.left) + L" × " + std::to_wstring(r.bottom - r.top) + L" px", light);
     } else if (drawing) {
-        target->FillRectangle(Centered(221, y, 1, 22), Ink(0x3C4048));
+        target->FillRectangle(Centered(261, y, 1, 22), Ink(0x3C4048));
     } else {
         target->FillRectangle(Centered(width < 780 ? 48.f : 62.f, y, 1, 22), Ink(0x3C4048));
         if (width >= 780 && !files.empty())
@@ -194,7 +200,10 @@ void Viewer::DrawButton(const Button& button) {
     };
     if (!photo.pixels) { caption(L"Open photo", 28); x -= 48; }
     if (a == A::Save && r.right - r.left > 60) { caption(L"Save a copy", 26); x -= 44; }
-    if (a == A::Apply || a == A::Done) { caption(a == A::Apply ? L"Apply" : L"Done", 26); x -= 25; }
+    if (a == A::Apply || (a == A::Done && r.right - r.left > 60)) {
+        caption(a == A::Apply ? L"Apply" : L"Done", 26);
+        x -= 25;
+    }
     if (a == A::Playback) {
         if (r.right - r.left > 60) {
             caption(playing ? L"Pause" : L"Play", 24);
@@ -221,12 +230,22 @@ void Viewer::DrawButton(const Button& button) {
     if (a == A::Color) {
         target->FillEllipse(Ellipse({x, y}, 10, 10), Ink(stroke.color));
         target->DrawEllipse(Ellipse({x, y}, 10, 10), Ink(light), 1);
+        if (stroke.tool == Tool::Rectangle || stroke.tool == Tool::Ellipse)
+            target->FillEllipse(Ellipse({x, y}, 5, 5), Ink(0x202328));
+        return;
+    }
+    if (a == A::Fill) {
+        const auto swatch = RoundedRect(Centered(x, y, 18, 18), 3, 3);
+        if (stroke.fill) target->FillRoundedRectangle(swatch, Ink(*stroke.fill));
+        else target->DrawLine({x - 8, y + 8}, {x + 8, y - 8}, Ink(0xFF6565), 2);
+        target->DrawRoundedRectangle(swatch, Ink(light), 1);
         return;
     }
     if (a == A::Ratio || a == A::Thickness) {
         target->DrawRoundedRectangle(RoundedRect(r, 7, 7), Ink(0x464C56));
+        const int size = int(stroke.tool == Tool::Text ? textSize : stroke.thickness);
         Label({r.left, r.top - 1, r.right - 21, r.bottom - 1},
-              a == A::Ratio ? ratios[ratioIndex].name : std::to_wstring(int(stroke.thickness)) + L" px", color, true);
+              a == A::Ratio ? ratios[ratioIndex].name : std::to_wstring(size) + L" px", color, true);
         x = r.right - 17;
     }
     if (a == A::Cancel) { caption(L"Cancel", 0); return; }
@@ -296,6 +315,10 @@ void Viewer::DrawButton(const Button& button) {
         break;
     case A::Rectangle: target->DrawRectangle(Centered(x, y, 16, 12), pen, 1.7f); break;
     case A::Ellipse: target->DrawEllipse(Ellipse({x, y}, 8, 6), pen, 1.7f); break;
+    case A::Text:
+        line(-7, -5, -7, -8); line(-7, -8, 7, -8); line(7, -8, 7, -5);
+        line(0, -8, 0, 8); line(-4, 8, 4, 8);
+        break;
     case A::Copy:
         if (copied) { Ink(mint); line(-6, 0, -2, 4); line(-2, 4, 6, -5); }
         else {

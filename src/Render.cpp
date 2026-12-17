@@ -162,6 +162,7 @@ void Viewer::DrawPhoto() {
         for (const auto& mark : photo.marks) DrawMark(target.Get(), brush.Get(), mark);
         if (!stroke.points.empty()) DrawMark(target.Get(), brush.Get(), stroke);
         target->SetTransform(Matrix3x2F::Identity());
+        if (Typing()) DrawCaret();
         target->PopAxisAlignedClip();
     }
 }

@@ -138,6 +138,7 @@ void Viewer::SaveMenu() {
 
 void Viewer::Run(Action action) {
     if (worker.joinable()) return;
+    if (Typing() && action != Action::Color && action != Action::Thickness) EndText(true);
     auto button = std::find_if(buttons.begin(), buttons.end(), [action](const Button& b) {
         return b.action == action && b.enabled;
     });
@@ -195,7 +196,7 @@ void Viewer::Run(Action action) {
     case Action::Copy: Copy(); break;
     case Action::Draw: drawing = true; Refresh(); break;
     case Action::Done: drawing = false; Refresh(); break;
-    case Action::Color: PickColor(); break;
+    case Action::Color: case Action::Fill: PickColor(button->box, action == Action::Fill); break;
     case Action::Thickness: ThicknessMenu(button->box); break;
     case Action::Crop: ratioIndex = 0; ResetCrop(); break;
     case Action::Reset: ResetCrop(); break;
@@ -205,14 +206,22 @@ void Viewer::Run(Action action) {
     case Action::Save: Save(false); break;
     case Action::More: SaveMenu(); break;
     default:
-        for (size_t i = 0; i < ARRAYSIZE(toolActions); ++i)
-            if (action == toolActions[i]) stroke.tool = Tool(i);
+        for (size_t i = 0; i < ARRAYSIZE(toolActions); ++i) {
+            if (action != toolActions[i]) continue;
+            stroke.tool = Tool(i);
+            Layout();
+            break;
+        }
         break;
     }
     Repaint();
 }
 
 void Viewer::Key(UINT key) {
+    if (Typing()) {
+        TextKey(key);
+        return;
+    }
     const bool control = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
     if ((key == 'F' && !control) || (key == VK_ESCAPE && fullscreen)) {
         ToggleFullscreen();
@@ -291,7 +300,8 @@ void Viewer::UpdateCursor(Point p) {
     LPCWSTR id = IDC_ARROW;
     if (worker.joinable()) id = IDC_APPSTARTING;
     else if (Hit(p) != Action::None) id = IDC_HAND;
-    else if (photo.pixels && p.y < ImageHeight()) id = drawing ? IDC_CROSS : view.CursorAt(p);
+    else if (photo.pixels && p.y < ImageHeight())
+        id = !drawing ? view.CursorAt(p) : stroke.tool == Tool::Text ? IDC_IBEAM : IDC_CROSS;
     SetCursor(LoadCursorW(nullptr, id));
 }
 
@@ -349,7 +359,7 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
         if (pressed == Action::Timeline) {
             Scrub(p.x);
         } else if (GetCapture() == window && pressed == Action::None) {
-            if (!stroke.points.empty()) AddPoint(p);
+            if (!stroke.points.empty() && !Typing()) AddPoint(p);
             else view.Drag(p, GetKeyState(VK_MENU) < 0);
             Repaint();
             if (frameDue && GetTickCount64() >= frameDue) UpdateWindow(window);
@@ -390,6 +400,12 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
         if (!worker.joinable() && !view.Zooming()) {
             focus = Action::None;
             pressed = Hit(p);
+            if (drawing && stroke.tool == Tool::Text && p.y < ImageHeight()) {
+                if (Typing()) EndText(true);
+                AddPoint(p);
+                if (Typing()) UpdateText();
+                return 0;
+            }
             SetCapture(window);
             if (pressed == Action::Timeline) Scrub(p.x);
             if (pressed == Action::None && p.y < ImageHeight()) {
@@ -403,7 +419,7 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
     case WM_LBUTTONUP:
         if (GetCapture() == window && !view.Zooming()) {
             const Action action = pressed;
-            if (!stroke.points.empty()) {
+            if (!stroke.points.empty() && !Typing()) {
                 AddPoint(p);
                 FinishMark();
             }
@@ -415,7 +431,7 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
         return 0;
     case WM_CAPTURECHANGED:
         pressed = Action::None;
-        stroke.points.clear();
+        if (!Typing()) stroke.points.clear();
         view.EndDrag();
         Repaint();
         return 0;
@@ -432,21 +448,31 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
         if (view.cropping && w == VK_MENU) return 0;
         break;
     case WM_KEYDOWN:
-        if ((w == 'F' || w == VK_ESCAPE || w == VK_SPACE) && (l & (1L << 30))) return 0;
+        if ((w == 'F' || w == VK_ESCAPE || w == VK_SPACE || w == VK_RETURN || w == 'D') && (l & (1L << 30))) return 0;
         if (!worker.joinable() && GetCapture() != window) Key(UINT(w));
+        return 0;
+    case WM_CHAR:
+        if (Typing() && w >= 32 && w != 127) {
+            draft.insert(caret++, 1, wchar_t(w));
+            UpdateText();
+        }
         return 0;
     case WM_DROPFILES: {
         auto drop = reinterpret_cast<HDROP>(w);
         wchar_t name[MAX_PATH]{};
         DragQueryFileW(drop, 0, name, ARRAYSIZE(name));
         DragFinish(drop);
-        if (name[0] && !view.cropping) Open(name);
+        if (name[0] && !view.cropping) {
+            if (Typing()) EndText(true);
+            Open(name);
+        }
         return 0;
     }
     case fileReady: FinishFile(); return 0;
     case folderReady: FinishFolder(); return 0;
     case rendererReady: FinishRenderer(); return 0;
     case WM_CLOSE:
+        if (Typing()) EndText(true);
         if (worker.joinable()) {
             if (pending->saving) afterSave = L"";
             else DestroyWindow(window);

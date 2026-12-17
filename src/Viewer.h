@@ -16,10 +16,10 @@ using Box = D2D1_RECT_F;
 enum class Action {
     None, Open, Previous, Next, Minus, Actual, Plus, Fit, Undo, Redo, Left, Right, Crop,
     Save, More, Reset, Ratio, Cancel, Apply, Playback, FrameBack, FrameForward, Timeline,
-    Copy, Draw, Pen, Line, Arrow, Rectangle, Ellipse, Color, Thickness, Done
+    Copy, Draw, Pen, Line, Arrow, Rectangle, Ellipse, Text, Color, Fill, Thickness, Done
 };
 
-constexpr Action toolActions[] = {Action::Pen, Action::Line, Action::Arrow, Action::Rectangle, Action::Ellipse};
+constexpr Action toolActions[] = {Action::Pen, Action::Line, Action::Arrow, Action::Rectangle, Action::Ellipse, Action::Text};
 
 struct Button {
     Action action;
@@ -64,8 +64,16 @@ private:
     D2D1::Matrix3x2F MarkTransform() const;
     void AddPoint(Point p);
     void FinishMark();
-    void PickColor();
+    void PickColor(Box box, bool fill);
     void ThicknessMenu(Box box);
+    float textSize = 32;
+    std::wstring draft;
+    size_t caret = 0;
+    bool Typing() const { return stroke.tool == Tool::Text && !stroke.points.empty(); }
+    void UpdateText();
+    void TextKey(UINT key);
+    void EndText(bool apply);
+    void DrawCaret();
     void Copy();
 
     Photo photo;
