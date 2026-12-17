@@ -1,7 +1,6 @@
 # Issues
 
 ## Open
-I-010 - Open - Smooth zoom with the right mouse button
 I-011 - Open - Redo, text, color selection and shape fills
 
 ## Closed
@@ -14,3 +13,4 @@ I-006 - Closed - GitHub release workflow
 I-007 - Closed - Manual releases from GitHub Actions
 I-008 - Closed - Fullscreen fit and GIF playback controls
 I-009 - Closed - Drawing tools and copying edited images
+I-010 - Closed - Smooth zoom with the right mouse button
