@@ -25,7 +25,8 @@ public:
     Edit Cropped() const;
 
     LPCWSTR CursorAt(D2D1_POINT_2F p) const;
-    void BeginDrag(D2D1_POINT_2F p);
+    void BeginDrag(D2D1_POINT_2F p, bool zoomDrag = false);
+    bool Zooming() const { return action == Zoom; }
     void Drag(D2D1_POINT_2F p, bool alt);
     void EndDrag();
 
@@ -36,8 +37,9 @@ private:
     bool fitted = true, fullscreen = false;
     D2D1_POINT_2F pan{};
 
-    enum { Idle = 0, Left = 1, Right = 2, Top = 4, Bottom = 8, Pan = 16, Move = 32, Draw = 64 };
+    enum { Idle = 0, Left = 1, Right = 2, Top = 4, Bottom = 8, Pan = 16, Move = 32, Draw = 64, Zoom = 128 };
     int action = Idle;
+    float startZoom = 1;
     D2D1_POINT_2F start{}, startPan{}, last{};
     RECT startSelection{};
     SIZE aspect{};

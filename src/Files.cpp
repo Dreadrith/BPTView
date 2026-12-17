@@ -164,6 +164,7 @@ void Viewer::FinishFile() {
         saved = edit;
         savedMarks = photo.marks.size();
         history.clear();
+        redo.clear();
         path = std::move(job.path);
     }
     index = std::find(files.begin(), files.end(), path) - files.begin();

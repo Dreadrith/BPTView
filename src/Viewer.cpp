@@ -106,7 +106,10 @@ void Viewer::ToggleFullscreen() {
 }
 
 void Viewer::Change(Edit value) {
-    if (!SameEdit(edit, value)) history.push_back({edit, photo.marks.size()});
+    if (!SameEdit(edit, value)) {
+        history.push_back({edit, photo.marks.size()});
+        redo.clear();
+    }
     edit = value;
     view.SetEdit(edit);
     Refresh();
@@ -166,11 +169,26 @@ void Viewer::Run(Action action) {
     case Action::Undo: {
         const auto previous = history.back();
         history.pop_back();
-        photo.marks.resize(previous.markCount);
-        if (!SameEdit(edit, previous.edit)) {
+        redo.push_back({edit, std::nullopt});
+        if (photo.marks.size() > previous.markCount) {
+            redo.back().mark = std::move(photo.marks.back());
+            photo.marks.pop_back();
+        } else {
             edit = previous.edit;
             view.SetEdit(edit);
         }
+        Refresh();
+        break;
+    }
+    case Action::Redo: {
+        history.push_back({edit, photo.marks.size()});
+        auto& next = redo.back();
+        if (next.mark) photo.marks.push_back(std::move(*next.mark));
+        else {
+            edit = next.edit;
+            view.SetEdit(edit);
+        }
+        redo.pop_back();
         Refresh();
         break;
     }
@@ -235,7 +253,8 @@ void Viewer::Key(UINT key) {
     switch (key) {
     case 'O': if (control) Run(Action::Open); break;
     case 'S': if (control) Run(Action::Save); break;
-    case 'Z': if (control) Run(Action::Undo); break;
+    case 'Z': if (control) Run(shift ? Action::Redo : Action::Undo); break;
+    case 'Y': if (control) Run(Action::Redo); break;
     case VK_LEFT: Run(focus == Action::Timeline ? Action::FrameBack : Action::Previous); break;
     case VK_RIGHT: Run(focus == Action::Timeline ? Action::FrameForward : Action::Next); break;
     case VK_OEM_COMMA: Run(Action::FrameBack); break;
@@ -342,7 +361,24 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
         }
         return 0;
     case WM_MOUSELEAVE: hover = Action::None; Repaint(); return 0;
+    case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK:
+        if (photo.pixels && !view.cropping && !drawing && !worker.joinable() &&
+            p.y < ImageHeight() && GetCapture() != window) {
+            focus = Action::None;
+            SetCapture(window);
+            view.BeginDrag(p, true);
+            UpdateCursor(p);
+            Repaint();
+        }
+        return 0;
+    case WM_RBUTTONUP:
+        if (GetCapture() == window && view.Zooming()) {
+            ReleaseCapture();
+            UpdateCursor(p);
+        }
+        return 0;
     case WM_LBUTTONDBLCLK:
+        if (view.Zooming()) return 0;
         if (photo.pixels && !view.cropping && !drawing && p.y < ImageHeight() && !worker.joinable()) {
             if (view.zoom == 1) view.Fit();
             else view.ZoomTo(1, p);
@@ -351,7 +387,7 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
         }
         [[fallthrough]];
     case WM_LBUTTONDOWN:
-        if (!worker.joinable()) {
+        if (!worker.joinable() && !view.Zooming()) {
             focus = Action::None;
             pressed = Hit(p);
             SetCapture(window);
@@ -365,7 +401,7 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
         }
         return 0;
     case WM_LBUTTONUP:
-        if (GetCapture() == window) {
+        if (GetCapture() == window && !view.Zooming()) {
             const Action action = pressed;
             if (!stroke.points.empty()) {
                 AddPoint(p);
@@ -384,7 +420,7 @@ LRESULT Viewer::Handle(UINT message, WPARAM w, LPARAM l) {
         Repaint();
         return 0;
     case WM_MOUSEWHEEL:
-        if (photo.pixels && !worker.joinable() && !view.cropping && stroke.points.empty()) {
+        if (photo.pixels && !worker.joinable() && !view.cropping && !view.Zooming() && stroke.points.empty()) {
             POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
             ScreenToClient(window, &pt);
             const float factor = std::pow(1.2f, GET_WHEEL_DELTA_WPARAM(w) / float(WHEEL_DELTA));

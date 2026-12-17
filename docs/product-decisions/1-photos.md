@@ -1,7 +1,7 @@
 # Photos
-I-001, I-002, I-004, I-008, I-009
+I-001, I-002, I-004, I-008, I-009, I-010, I-011
 
-- (✓) D-1-001 — Zoom and drag to inspect a photo.
+- (✓) D-1-001 — Pan and zoom to inspect a photo. Right-drag up to zoom in or down to zoom out around the starting point.
 - (✓) D-1-002 — Navigate to the previous or next photo with the arrow keys or on-screen arrows.
 - (✓) D-1-003 — Rotate and crop photos.
 - (✓) D-1-004 — Save edits to a copy by default with a separate option to replace the original.
@@ -12,3 +12,7 @@ I-001, I-002, I-004, I-008, I-009
 - (✓) D-1-009 — Paused GIFs show the frame number, count, previous/next frame and a draggable slider. Playback hides them.
 - (✓) D-1-010 — Draw freehand, lines, arrows, rectangles and ellipses on photos with color, thickness and undo.
 - (✓) D-1-011 — Copy the edited image to the clipboard without saving.
+- (✓) D-1-012 — Redo undone edits until a new edit replaces them.
+- (-) D-1-013 — Click to type on the photo, choose text size and color, press Enter to finish.
+- (-) D-1-014 — Choose preset, recent, spectrum or hex colors for drawing.
+- (-) D-1-015 — Rectangles and ellipses have an optional fill color independent of the outline.

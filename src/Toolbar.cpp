@@ -89,20 +89,23 @@ void Viewer::Layout() {
         add(A::Ellipse, 194, L"Ellipse");
         add(A::Color, 248, L"Choose color");
         add(A::Thickness, 316, L"Line thickness", true, 84);
-        add(A::Undo, width - 192, L"Undo  (Ctrl+Z)", !history.empty());
+        add(A::Undo, width - 232, L"Undo  (Ctrl+Z)", !history.empty());
+        add(A::Redo, width - 192, L"Redo  (Ctrl+Y)", !redo.empty());
         add(A::Copy, width - 152, L"Copy image  (Ctrl+C)");
         add(A::Done, width - 68, L"Finish drawing  (Enter)", true, 104);
         return;
     }
-    const bool narrow = width < 760;
+    const bool narrow = width < 780;
     add(A::Open, narrow ? 26.f : 34.f, L"Open photo  (Ctrl+O)");
     if (!photo.pixels) return;
     add(A::Previous, narrow ? 70.f : 90.f, L"Previous photo  (←)", index > 0);
     add(A::Next, narrow ? 108.f : 202.f, L"Next photo  (→)", index + 1 < files.size());
-    const bool compact = width < 840;
+    const bool compact = width < 880;
     const float saveWidth = compact ? 40.f : 128.f;
     const float saveLeft = width - 48 - saveWidth;
-    const float center = photo.gif ? (narrow ? 222.f : 320.f) : std::min(width / 2, saveLeft - 330);
+    const float spacing = width < 700 ? 32.f : 38.f;
+    const float undoX = saveLeft - 24 - 6 * spacing;
+    const float center = photo.gif ? (narrow ? 222.f : 320.f) : std::min(width / 2, undoX - 116);
     add(A::Minus, center - 72, L"Zoom out  (−)");
     add(A::Actual, center - 20, L"Actual size  (1)", true, 62);
     add(A::Plus, center + 32, L"Zoom in  (+)");
@@ -123,12 +126,14 @@ void Viewer::Layout() {
             add(A::Playback, playLeft + playWidth / 2, playing ? L"Pause  (Space)" : L"Play  (Space)", true, playWidth);
         return;
     }
-    add(A::Undo, saveLeft - 214, L"Undo  (Ctrl+Z)", !history.empty());
-    add(A::Left, saveLeft - 176, L"Rotate left  (Shift+R)");
-    add(A::Right, saveLeft - 138, L"Rotate right  (R)");
-    add(A::Crop, saveLeft - 100, L"Crop  (C)");
-    add(A::Draw, saveLeft - 62, L"Draw  (D)");
-    add(A::Copy, saveLeft - 24, L"Copy image  (Ctrl+C)");
+    const float size = std::min(36.f, spacing);
+    add(A::Undo, undoX, L"Undo  (Ctrl+Z)", !history.empty(), size);
+    add(A::Redo, undoX + spacing, L"Redo  (Ctrl+Y)", !redo.empty(), size);
+    add(A::Left, undoX + 2 * spacing, L"Rotate left  (Shift+R)", true, size);
+    add(A::Right, undoX + 3 * spacing, L"Rotate right  (R)", true, size);
+    add(A::Crop, undoX + 4 * spacing, L"Crop  (C)", true, size);
+    add(A::Draw, undoX + 5 * spacing, L"Draw  (D)", true, size);
+    add(A::Copy, undoX + 6 * spacing, L"Copy image  (Ctrl+C)", true, size);
     add(A::Save, saveLeft + saveWidth / 2, L"Save a copy  (Ctrl+S)", Dirty(), saveWidth);
     add(A::More, width - 32, L"Save options", Dirty(), 32);
 }
@@ -154,8 +159,8 @@ void Viewer::DrawBar() {
     } else if (drawing) {
         target->FillRectangle(Centered(221, y, 1, 22), Ink(0x3C4048));
     } else {
-        target->FillRectangle(Centered(width < 760 ? 48.f : 62.f, y, 1, 22), Ink(0x3C4048));
-        if (width >= 760 && !files.empty())
+        target->FillRectangle(Centered(width < 780 ? 48.f : 62.f, y, 1, 22), Ink(0x3C4048));
+        if (width >= 780 && !files.empty())
             Label(Centered(146, y, 82, 36), std::to_wstring(index + 1) + L" / " + std::to_wstring(files.size()),
                   0xC1C7D1);
     }
@@ -259,9 +264,9 @@ void Viewer::DrawButton(const Button& button) {
             line(8*i, 3*j, 8*i, 7*j); line(8*i, 7*j, 4*i, 7*j);
         }
         break;
-    case A::Undo: case A::Reset: case A::Left: case A::Right: {
-        const bool undo = a == A::Undo;
-        const float d = a == A::Right ? -1.f : 1.f;
+    case A::Undo: case A::Redo: case A::Reset: case A::Left: case A::Right: {
+        const bool undo = a == A::Undo || a == A::Redo;
+        const float d = a == A::Right || a == A::Redo ? -1.f : 1.f;
         const float radius = undo ? 5.f : 7.f;
         const float cx = undo ? 2.f : 0.f;
         const float tip = undo ? -8.f : -4.f;
@@ -274,7 +279,7 @@ void Viewer::DrawButton(const Button& button) {
             line((cx + std::cos(angle)*radius)*d, 1 + std::sin(angle)*radius,
                  (cx + std::cos(next)*radius)*d, 1 + std::sin(next)*radius);
         }
-        if (undo) line(2, 6, -5, 6);
+        if (undo) line(2*d, 6, -5*d, 6);
         break;
     }
     case A::Crop:

@@ -1,6 +1,8 @@
 # Issues
 
 ## Open
+I-010 - Open - Smooth zoom with the right mouse button
+I-011 - Open - Redo, text, color selection and shape fills
 
 ## Closed
 I-001 - Closed - Windows photo viewer and basic editing

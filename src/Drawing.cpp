@@ -76,6 +76,7 @@ void Viewer::FinishMark() {
     if (stroke.tool != Tool::Pen && a.x == b.x && a.y == b.y) return;
     if ((stroke.tool == Tool::Rectangle || stroke.tool == Tool::Ellipse) && (a.x == b.x || a.y == b.y)) return;
     history.push_back({edit, photo.marks.size()});
+    redo.clear();
     photo.marks.push_back(std::move(stroke));
     Refresh();
 }

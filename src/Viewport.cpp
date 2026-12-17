@@ -159,6 +159,7 @@ int Viewport::Hit(D2D1_POINT_2F p) const {
 
 LPCWSTR Viewport::CursorAt(D2D1_POINT_2F p) const {
     switch (action == Idle ? Hit(p) : action) {
+    case Zoom: return IDC_SIZENS;
     case Pan: return action == Pan ? IDC_SIZEALL : IDC_HAND;
     case Draw: return IDC_CROSS;
     case Move: return IDC_SIZEALL;
@@ -170,8 +171,9 @@ LPCWSTR Viewport::CursorAt(D2D1_POINT_2F p) const {
     }
 }
 
-void Viewport::BeginDrag(D2D1_POINT_2F p) {
-    action = Hit(p);
+void Viewport::BeginDrag(D2D1_POINT_2F p, bool zoomDrag) {
+    action = zoomDrag ? Zoom : Hit(p);
+    startZoom = zoom;
     last = start = p;
     startPan = pan;
     startSelection = selection;
@@ -179,6 +181,13 @@ void Viewport::BeginDrag(D2D1_POINT_2F p) {
 
 void Viewport::Drag(D2D1_POINT_2F p, bool alt) {
     if (action == Idle) return;
+    if (action == Zoom) {
+        // Use the original view so reversing the drag retraces the same zoom and pan.
+        pan = startPan;
+        zoom = startZoom;
+        ZoomTo(startZoom * std::exp2((start.y - p.y) / 160.f), start);
+        return;
+    }
     if (action == Pan) {
         pan = {startPan.x + p.x - start.x, startPan.y + p.y - start.y};
         ClampPan();

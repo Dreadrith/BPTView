@@ -14,7 +14,7 @@ using Point = D2D1_POINT_2F;
 using Box = D2D1_RECT_F;
 
 enum class Action {
-    None, Open, Previous, Next, Minus, Actual, Plus, Fit, Undo, Left, Right, Crop,
+    None, Open, Previous, Next, Minus, Actual, Plus, Fit, Undo, Redo, Left, Right, Crop,
     Save, More, Reset, Ratio, Cancel, Apply, Playback, FrameBack, FrameForward, Timeline,
     Copy, Draw, Pen, Line, Arrow, Rectangle, Ellipse, Color, Thickness, Done
 };
@@ -89,7 +89,12 @@ private:
         Edit edit;
         size_t markCount;
     };
+    struct RedoStep {
+        Edit edit;
+        std::optional<Mark> mark;
+    };
     std::vector<Snapshot> history;
+    std::vector<RedoStep> redo;
     size_t savedMarks = 0;
     bool Dirty() const;
 
